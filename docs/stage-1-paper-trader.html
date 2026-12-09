@@ -1,0 +1,459 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Stage 1 — Paper Trader — Intraday Trading Engine</title>
+<link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+<div class="layout">
+<nav class="side">
+<a class="brand" href="index.html">Intraday Trading Engine</a>
+<div class="group">Start</div><ul>
+<li><a href="index.html">Home</a></li>
+<li><a href="how-we-work.html">How we work</a></li>
+</ul>
+<div class="group">Foundations</div><ul>
+<li><a href="market-basics.html">Market basics</a></li>
+<li><a href="architecture.html">Architecture</a></li>
+<li><a href="coding-practices.html">Coding practices</a></li>
+</ul>
+<div class="group">Stages</div><ul>
+<li><a href="stage-1-paper-trader.html" class="active">Stage 1 — Paper Trader</a></li>
+<li><a href="stage-2-event-log.html">Stage 2 — Event Log</a></li>
+</ul>
+<div class="group">Learning</div><ul>
+<li><a href="side-quests.html">Side quests</a></li>
+<li><a href="glossary.html">Glossary</a></li>
+<li><a href="resources.html">Resources</a></li>
+</ul>
+<div class="group">Your answers</div><ul>
+<li><a href="../answers/README.md">answers/ folder</a></li>
+</ul>
+</nav>
+<main>
+<h1>Stage 1 — Paper Trader</h1>
+<p class="lead">From high level to low level: goal → requirements → strategy rules → component design → build steps → tests → deployment. Read top to bottom once, then work through the <a href="#build">build plan</a> one step at a time.</p>
+<p><span class="pill">Milestone 1</span><span class="pill">target 30 Dec 2026</span><span class="pill">status: not started</span></p>
+
+<div class="toc"><ol>
+<li><a href="#goal">Goal and acceptance criteria</a></li>
+<li><a href="#scope">Scope, time budget and cut order</a></li>
+<li><a href="#decisions">Decisions to make first</a></li>
+<li><a href="#requirements">Requirements</a></li>
+<li><a href="#strategy-spec">Strategy specification v0 (you finish it)</a></li>
+<li><a href="#day">A day in the life of the engine</a></li>
+<li><a href="#lld">Low-level design, component by component</a></li>
+<li><a href="#build">Build plan: increments with definition of done</a></li>
+<li><a href="#tests">Test plan</a></li>
+<li><a href="#deploy">Deployment and runbook</a></li>
+<li><a href="#checks">Understanding checks</a></li>
+</ol></div>
+
+<!-- ============================================================ -->
+<h2 id="goal">1. Goal and acceptance criteria</h2>
+<p><b>Goal:</b> a deployed Java application that paper-trades one precisely defined strategy on live NSE data, correctly and recoverably.</p>
+<p>Stage 1 is done when all of these are true:</p>
+<ol>
+<li>The deployed app receives and monitors live data for <b>at least 50 stocks</b>.</li>
+<li>One <b>versioned</b> strategy produces decisions that can be traced (why did it buy RELIANCE at 09:47?).</li>
+<li>Paper execution includes <b>explicit Indian costs</b> and <b>conservative fill assumptions</b> (slippage).</li>
+<li>Orders, fills, positions and the effective config are <b>persisted</b> and <b>recovered</b> after restart.</li>
+<li>Feed loss, restart, uncertain submission and the entry-disable switch have been <b>tested on purpose</b>.</li>
+<li>Health, P&amp;L and status are visible via a small <b>read-only HTTP</b> interface.</li>
+<li>Resource usage, limitations and observed sessions are <b>documented</b>.</li>
+<li><b>No real-money order path</b> exists.</li>
+</ol>
+
+<!-- ============================================================ -->
+<h2 id="scope">2. Scope, time budget and cut order</h2>
+<table>
+<tr><th>In scope</th><th>Out of scope (later stages)</th></tr>
+<tr><td>
+<ul>
+<li>Upstox live feed (data only) + replay from recorded files</li>
+<li>1-minute bars, opening range, time-of-day RVOL</li>
+<li>One strategy, long only</li>
+<li>Order state machine, paper broker, cost model, portfolio</li>
+<li>Risk checks, cash reservation, kill switch</li>
+<li>Persistence + restart recovery</li>
+<li>Stale feed detection + reconnect</li>
+<li>Read-only HTTP status</li>
+<li>One VM, run as a service</li>
+</ul></td>
+<td>
+<ul>
+<li>Full event sourcing and exact replay (Stage 2)</li>
+<li>Python backtesting (Stage 3)</li>
+<li>ML / LLM (Stages 4–5)</li>
+<li>Short selling (designed for, not enabled)</li>
+<li>Real orders</li>
+<li>Web UI, mobile app</li>
+<li>Frameworks: Spring, Kafka, Docker, Kubernetes</li>
+</ul></td></tr>
+</table>
+
+<h3 id="time">Time budget</h3>
+<p>Today is 9 Dec. Until 30 Dec we have about <b>25–30 focused hours</b>. The build plan below adds up to about <b>38 hours</b>. So something must give.</p>
+<h3 id="scope-cuts">Cut order (if we fall behind)</h3>
+<ol>
+<li>HTTP: only <code>/status</code> (positions and P&amp;L shown inside it) instead of four endpoints.</li>
+<li>RVOL: if the historical volume profile is not ready, use a simpler filter (today's opening-range volume vs a fixed number from config), clearly marked as temporary.</li>
+<li>Partial fills: the state machine supports them, but the paper broker fills fully.</li>
+<li>Observation: fewer than 3 full observed sessions before 30 Dec; continue in the first week of January.</li>
+</ol>
+<div class="box warn"><span class="label">Never cut</span><p>The cost model, restart recovery, the kill switch, the "no real orders" rule, and tests for the order state machine.</p></div>
+
+<!-- ============================================================ -->
+<h2 id="decisions">3. Decisions to make first</h2>
+<p>Answer these in <code>answers/stage-1.md</code> before or during step I0. Each one becomes a short ADR in <code>docs/decisions/</code>.</p>
+<div class="box question"><span class="label">Decision questions</span>
+<p><span class="qid">S1-Q01</span> <b>Deadline vs scope.</b> Option A: keep 30 Dec and apply the cut order. Option B: keep full scope and move the milestone to ~10 Jan 2027. Option C: your own plan. Which, and why?</p>
+<p><span class="qid">S1-Q02</span> <b>Build tool.</b> Maven (XML, very common, you may know it from your REST project) or Gradle (Kotlin/Groovy script, more flexible, faster builds)? Pick one; give one reason.</p>
+<p><span class="qid">S1-Q03</span> <b>JDK and package.</b> Proposal: JDK 25 (current LTS), base package <code>in.prashant.trading</code> (or your choice). Also: when is your weekday hour, morning or evening? (This matters: the live feed only works 09:15–15:30 on trading days.)</p>
+<p><span class="qid">S1-Q04</span> <b>Money.</b> <code>long</code> paise with small wrapper types, or <code>BigDecimal</code> everywhere? Read <a href="coding-practices.html#money">Money and numbers</a> first.</p>
+<p><span class="qid">S1-Q05</span> <b>Database.</b> SQLite (a file, zero setup), H2 (embedded, Java), or PostgreSQL on the same VM (what you probably used before)? Compare on: crash safety, backups, setup effort, what you want to learn.</p>
+<p><span class="qid">S1-Q06</span> <b>Upstox access.</b> Do you already have an Upstox account with a developer app (API key/secret)? Have you generated an access token once? Have you checked whether the new long-lived read-only "Analytics Token" works with the V3 WebSocket feed?</p>
+<p><span class="qid">S1-Q07</span> <b>VM.</b> Which provider and region (an Indian region keeps latency low)? Budget is part of the ₹3,000/month cap. Don't buy anything yet; just propose.</p>
+</div>
+
+<!-- ============================================================ -->
+<h2 id="requirements">4. Requirements</h2>
+<h3>4.1 Functional requirements</h3>
+<table>
+<tr><th>ID</th><th>Requirement</th></tr>
+<tr><td>FR-1</td><td>Load a list of ≥50 symbols from config and subscribe to their live data.</td></tr>
+<tr><td>FR-2</td><td>Record every received tick to a daily file, so the day can be replayed later.</td></tr>
+<tr><td>FR-3</td><td>Build 1-minute OHLCV bars per symbol using exchange timestamps; ignore duplicate ticks; handle late ticks by a documented rule.</td></tr>
+<tr><td>FR-4</td><td>Compute the opening range per symbol for the configured window.</td></tr>
+<tr><td>FR-5</td><td>Compute time-of-day RVOL from a historical volume profile loaded before the open.</td></tr>
+<tr><td>FR-6</td><td>Generate entry and exit signals exactly as described in the strategy specification (versioned).</td></tr>
+<tr><td>FR-7</td><td>Check every entry signal against risk limits (capital, max open positions, per-trade size, cut-off time, kill switch, feed freshness).</td></tr>
+<tr><td>FR-8</td><td>Track every order through an explicit state machine; illegal transitions are errors.</td></tr>
+<tr><td>FR-9</td><td>Simulate fills with a configurable slippage model.</td></tr>
+<tr><td>FR-10</td><td>Calculate all charges per fill; P&amp;L is shown gross and net.</td></tr>
+<tr><td>FR-11</td><td>Close all open positions at the configured exit time.</td></tr>
+<tr><td>FR-12</td><td>Persist orders, fills, positions, signals and the effective config; recover them on restart.</td></tr>
+<tr><td>FR-13</td><td>Detect stale data (per symbol and overall); block new entries while stale; reconnect automatically.</td></tr>
+<tr><td>FR-14</td><td>Provide an entry-disable switch that takes effect for the next signal without a restart.</td></tr>
+<tr><td>FR-15</td><td>Expose read-only status over HTTP: feed state, last tick age, queue depth, entries enabled, positions, P&amp;L.</td></tr>
+<tr><td>FR-16</td><td>Run the same engine from a recorded file (replay mode) for development and tests.</td></tr>
+</table>
+<h3>4.2 Non-functional requirements</h3>
+<table>
+<tr><th>ID</th><th>Requirement</th><th>Note</th></tr>
+<tr><td>NFR-1</td><td>Correctness of money and state over speed</td><td>Exact arithmetic; tests for invariants</td></tr>
+<tr><td>NFR-2</td><td>Tick-to-decision processing time: target p99 &lt; 50 ms</td><td>A <i>target</i> until measured; we will measure in Stage 1 and 2</td></tr>
+<tr><td>NFR-3</td><td>Survive process restart at any moment without losing or duplicating positions</td><td>Tested by killing the process</td></tr>
+<tr><td>NFR-4</td><td>Run unattended for a full session on a small VM (1–2 vCPU, 1–2 GB RAM)</td><td>Measure memory and CPU</td></tr>
+<tr><td>NFR-5</td><td>No secrets in git</td><td>Token in env var or ignored file</td></tr>
+<tr><td>NFR-6</td><td>Minimal dependencies, each justified in an ADR</td><td>Expected: Upstox SDK (or WebSocket + protobuf), JDBC driver, JSON library, JUnit</td></tr>
+<tr><td>NFR-7</td><td>All session times, thresholds and rates in validated config</td><td>Bad config → refuse to start</td></tr>
+</table>
+
+<!-- ============================================================ -->
+<h2 id="strategy-spec">5. Strategy specification v0 (you finish it)</h2>
+<p>A strategy is only "precisely defined" when two different programmers would make <b>exactly the same trades</b> from it. Fill the "Your decision" column in <code>answers/stage-1.md</code>. The proposals come from common practice; none is known to be profitable.</p>
+<table>
+<tr><th>Parameter / rule</th><th>Proposal</th><th>Question</th></tr>
+<tr><td>Universe</td><td>Fixed list of 50 liquid NSE stocks (e.g. NIFTY 50 constituents as of a date), stored in config</td><td><span class="qid">S1-Q08</span></td></tr>
+<tr><td>Opening range window</td><td>09:15:00 – 09:29:59 (15 min)</td><td><span class="qid">S1-Q09</span></td></tr>
+<tr><td>Breakout trigger</td><td>A 1-minute bar <b>closes</b> above OR_High (not just a touch)</td><td><span class="qid">S1-Q10</span></td></tr>
+<tr><td>RVOL definition</td><td>cumVolumeToday(t) ÷ mean of cumVolume at the same minute over the last 20 trading days</td><td><span class="qid">S1-Q11</span></td></tr>
+<tr><td>RVOL threshold</td><td>≥ 2.0 at the breakout bar's close</td><td><span class="qid">S1-Q11</span></td></tr>
+<tr><td>Missing history</td><td>If fewer than 10 days of history: don't trade that symbol today</td><td><span class="qid">S1-Q11</span></td></tr>
+<tr><td>Entry</td><td>Paper market order at the next tick after the signal bar closes</td><td><span class="qid">S1-Q12</span></td></tr>
+<tr><td>Stop-loss</td><td>OR_Low (checked on every tick)</td><td><span class="qid">S1-Q12</span></td></tr>
+<tr><td>Target</td><td>entry + 2 × (entry − stop)</td><td><span class="qid">S1-Q12</span></td></tr>
+<tr><td>Trades per symbol per day</td><td>At most 1</td><td><span class="qid">S1-Q13</span></td></tr>
+<tr><td>Position size</td><td>Risk 1% of paper capital per trade: qty = floor(capital × 1% ÷ (entry − stop)), capped so value ≤ 20% of capital</td><td><span class="qid">S1-Q13</span></td></tr>
+<tr><td>Paper capital</td><td>₹1,00,000 (paper), max 3 open positions</td><td><span class="qid">S1-Q13</span></td></tr>
+<tr><td>Entry cut-off</td><td>No new entries after 14:30</td><td><span class="qid">S1-Q14a</span></td></tr>
+<tr><td>Time exit</td><td>Close everything at 15:00 (well before broker square-off)</td><td><span class="qid">S1-Q14a</span></td></tr>
+<tr><td>Strategy version</td><td><code>orb-rvol-v0.1</code>, recorded with every signal</td><td>—</td></tr>
+</table>
+<div class="box question"><span class="label">Strategy questions</span>
+<p><span class="qid">S1-Q08</span> Which 50 stocks, from which list and which date? Why does "as of a date" matter?</p>
+<p><span class="qid">S1-Q09</span> 5, 15 or 30 minutes for the opening range? What do you gain and lose with a shorter window?</p>
+<p><span class="qid">S1-Q10</span> Touch vs bar close: write one price sequence where "touch" enters but "close" doesn't, and say which outcome you'd prefer.</p>
+<p><span class="qid">S1-Q11</span> RVOL: lookback days, threshold, and what to do with missing history. Where will the historical data come from (Upstox historical candle API)? Is it available for 1-minute candles over 20+ days?</p>
+<p><span class="qid">S1-Q12</span> Entry, stop and target: if a single tick jumps below the stop and above the target in the same minute (gap), which happened first? What conservative rule do we use in paper mode?</p>
+<p><span class="qid">S1-Q13</span> Sizing: compute qty for entry ₹1,000.00, stop ₹990.00, capital ₹1,00,000, risk 1%, cap 20%. Then: what if the stop is only ₹0.50 away?</p>
+<p><span class="qid">S1-Q14a</span> Cut-off and exit times: what numbers, and why those?</p>
+</div>
+
+<!-- ============================================================ -->
+<h2 id="day">6. A day in the life of the engine</h2>
+<table>
+<tr><th>Time</th><th>What happens</th><th>Components</th></tr>
+<tr><td>08:30</td><td>systemd starts the app (or it is already running). Load + validate config. Check token. Open DB. <b>Recover</b> state; log what was found.</td><td>App, Config, Store, Recovery</td></tr>
+<tr><td>08:40</td><td>Load historical candles, build volume profile for each symbol. Mark symbols without enough history as "not tradable today".</td><td>VolumeProfile</td></tr>
+<tr><td>09:00</td><td>Connect WebSocket; subscribe to 50+ instruments. Start recording ticks to file.</td><td>MarketDataSource, Recorder</td></tr>
+<tr><td>09:15</td><td>Continuous trading begins. Ticks → bars. Opening range is being formed.</td><td>BarBuilder, OpeningRange</td></tr>
+<tr><td>09:30</td><td>Timer event "opening range closed". Ranges are now fixed.</td><td>Timer, Strategy</td></tr>
+<tr><td>09:30–14:30</td><td>On each closed bar: check breakout + RVOL → signal → risk → order → paper fill → position. On each tick: check stop/target of open positions.</td><td>Strategy, RiskGate, OMS, PaperBroker, Portfolio, Store</td></tr>
+<tr><td>any time</td><td>Feed stale → block entries; reconnect. Kill switch → block entries. HTTP serves status.</td><td>FeedHealth, KillSwitch, StatusServer</td></tr>
+<tr><td>14:30</td><td>Timer "entry cut-off".</td><td>RiskGate</td></tr>
+<tr><td>15:00</td><td>Timer "time exit": close all open positions.</td><td>Strategy/OMS</td></tr>
+<tr><td>15:45</td><td>End-of-day summary saved; disconnect feed; close tick file.</td><td>Store, Recorder</td></tr>
+</table>
+
+<!-- ============================================================ -->
+<h2 id="lld">7. Low-level design, component by component</h2>
+<p>For each component: <b>responsibility</b>, <b>contract</b> (behind hints so you design first), <b>invariants</b>, <b>edge cases</b> and <b>tests</b>. Package names follow the <a href="architecture.html#packages">architecture page</a>.</p>
+
+<h3 id="c-domain">7.1 Domain types (<code>domain</code>)</h3>
+<p><b>Responsibility:</b> the vocabulary of the system. Small immutable types with validation. No dependencies on anything else.</p>
+<p>Likely types: <code>Symbol</code>, <code>Side</code> (BUY/SELL), <code>Tick</code>, <code>Bar</code>, <code>Signal</code>, <code>OrderRequest</code>, <code>Order</code>, <code>OrderState</code>, <code>Fill</code>, <code>Charges</code>, <code>Position</code>, money type(s).</p>
+<div class="box question"><p><span class="qid">S1-Q15</span> Design exercise: list each type with its fields and types (no code yet). Mark which are records (immutable) and which are mutable classes, and say who owns the mutable ones.</p></div>
+<details><summary>Hint 1</summary><p>Ask for each type: "does it ever change after creation?" A tick never changes. A position does. An order's <i>state</i> changes, but maybe the request that created it doesn't.</p></details>
+<details><summary>Hint 2</summary><p>Consider splitting <code>OrderRequest</code> (immutable: what we want) from <code>Order</code> (mutable or replaced: what happened). Give every order a <code>clientOrderId</code> generated by us <b>before</b> it is sent anywhere.</p></details>
+<details><summary>Hint 3</summary>
+<pre><code>record Tick(Symbol symbol, Instant exchangeTime, long ltpPaise, long cumulativeVolume) {}
+record Bar(Symbol symbol, LocalTime minuteStart, long open, long high, long low, long close, long volume) {}
+record OrderRequest(String clientOrderId, Symbol symbol, Side side, int quantity, OrderType type, String reason) {}
+record Fill(String clientOrderId, Instant time, int quantity, long pricePaise) {}</code></pre>
+<p>Money fields shown as <code>long</code> paise; replace with your own type if you prefer (<span class="qid">S1-Q04</span>).</p></details>
+<p><b>Tests:</b> validation rejects impossible values (negative quantity, high &lt; low); equality works as expected.</p>
+
+<h3 id="c-time">7.2 Time and sessions (<code>time</code>)</h3>
+<p><b>Responsibility:</b> answer "what time is it?" and "what session phase is this?" from config, for any date.</p>
+<ul>
+<li>Use <code>java.time.Clock</code> everywhere (inject it).</li>
+<li><code>SessionTimes</code> from config: pre-open start, continuous start, OR end, entry cut-off, time exit, close.</li>
+<li><code>TradingCalendar</code>: holidays from config; <code>isTradingDay(LocalDate)</code>.</li>
+</ul>
+<p><b>Edge cases:</b> holidays, special sessions (e.g. Muhurat trading), a date in the past (replay).</p>
+<p><b>Tests:</b> with <code>Clock.fixed</code>, check phase at 09:14:59, 09:15:00, 15:29:59; holiday returns false.</p>
+
+<h3 id="c-config">7.3 Config (<code>config</code>)</h3>
+<p><b>Responsibility:</b> load a file (e.g. YAML/JSON/properties), convert to typed records, validate everything, refuse to start on error. Record a hash/version of the effective config with every signal.</p>
+<div class="box question"><p><span class="qid">S1-Q16</span> Which format (properties, JSON, YAML)? Properties needs no library; JSON/YAML need one. Which config values may change while running (e.g. kill switch) and which need a restart (e.g. symbol list)?</p></div>
+<p><b>Tests:</b> valid file loads; each invalid value gives a clear error message naming the key.</p>
+
+<h3 id="c-marketdata">7.4 Market data source and Upstox adapter (<code>marketdata</code>)</h3>
+<p><b>Responsibility:</b> deliver <code>Tick</code>s and connection events. The adapter converts Upstox messages to our types; nothing outside the adapter knows Upstox exists.</p>
+<details><summary>Hint — contract shape</summary>
+<pre><code>public interface MarketDataSource {
+    /** Starts delivering events to the listener. Listener is called on the source's own thread. */
+    void start(MarketDataListener listener);
+    void stop();
+}
+public interface MarketDataListener {
+    void onTick(Tick tick);
+    void onConnectionChanged(boolean connected, String reason);
+}</code></pre>
+<p>Implementations: <code>UpstoxFeedAdapter</code> (live), <code>ReplaySource</code> (reads a recorded file, can run at full speed or real speed).</p></details>
+<p><b>Upstox specifics to verify (spike in step I3):</b> V3 WebSocket, authorisation flow, which mode gives cumulative volume and exchange timestamp, message format (protobuf), instrument keys, token expiry (standard token expires ~03:30 next day; no refresh token), connection limits (far above 50 symbols).</p>
+<p><b>Edge cases:</b> disconnect, reconnect and resubscribe, malformed message, zero price, duplicate message.</p>
+<p><b>Tests:</b> adapter's <i>conversion</i> function tested with saved sample messages (no network); the live connection tested manually and via the recorder.</p>
+
+<h3 id="c-recorder">7.5 Tick recorder</h3>
+<p><b>Responsibility:</b> append every received tick to <code>data/ticks/YYYY-MM-DD.&lt;ext&gt;</code>. This is our raw material for replay, debugging and research. Start it <b>early</b>: every recorded day is valuable.</p>
+<p>Format choice: CSV (readable, simple) is fine for Stage 1. Stage 2 revisits binary formats.</p>
+<div class="box question"><p><span class="qid">S1-Q17</span> Should the recorder write on the feed thread or the engine thread? What happens to the feed if the disk is slow?</p></div>
+
+<h3 id="c-bars">7.6 Bar builder</h3>
+<p><b>Responsibility:</b> per symbol, maintain the current 1-minute bar; when a tick from a <i>later</i> minute arrives, emit the finished bar and start a new one.</p>
+<ul>
+<li>Bar minute = exchange timestamp truncated to the minute (IST).</li>
+<li>Bar volume = cumulativeVolume at end − cumulativeVolume at start (feeds send cumulative day volume).</li>
+<li>Duplicate tick (same time, price, cumulative volume) → ignore.</li>
+<li>Late tick (belongs to an already emitted minute) → define a rule: ignore and count it? (<span class="qid">S1-Q18</span>)</li>
+<li>No ticks for a whole minute → no bar, or a flat bar? (<span class="qid">S1-Q18</span>)</li>
+<li>A bar for the last minute is only emitted when a later tick arrives, so a quiet stock's bar may close late. A timer event at each minute boundary can force-close bars. (<span class="qid">S1-Q18</span>)</li>
+</ul>
+<div class="box question"><p><span class="qid">S1-Q18</span> Decide the three bar rules above: (a) what to do with a late tick for an already emitted minute, (b) whether a minute with no ticks produces no bar or a flat bar, (c) whether a timer closes bars at each minute boundary. Give one reason for each.</p></div>
+<details><summary>Hint 1</summary><p>A <code>Map&lt;Symbol, BarAccumulator&gt;</code> where the accumulator holds open/high/low/close and the starting cumulative volume.</p></details>
+<details><summary>Hint 2</summary><p>Make <code>onTick</code> return <code>Optional&lt;Bar&gt;</code> (or a list) instead of calling the strategy directly. Then the bar builder doesn't know who consumes bars → easy to test.</p></details>
+<p><b>Tests (write these first):</b> 5 ticks in one minute → nothing emitted; first tick of next minute → correct bar; duplicate tick ignored; late tick handled per rule; high/low correct with ticks arriving in any price order.</p>
+
+<h3 id="c-orb">7.7 Opening range and RVOL</h3>
+<p><b>OpeningRange:</b> per symbol, track max/min during the window; becomes <i>final</i> only after the OR-end timer. Before that, asking for the range is an error (prevents look-ahead).</p>
+<p><b>VolumeProfile:</b> before the open, for each symbol and each minute of the day, store the average cumulative volume over the lookback days. During the day: <code>rvol(symbol, minute, cumVolumeToday)</code>.</p>
+<details><summary>Hint</summary><p>For 50 symbols × 375 minutes, a simple <code>long[]</code> (or <code>double[]</code>) of 375 entries per symbol is plenty. Index = minutes since 09:15. Ask yourself why an array beats a <code>Map&lt;LocalTime, Double&gt;</code> here, and whether that matters at our size.</p></details>
+<p><b>Tests:</b> OR not available before end time; correct after; RVOL on hand-made 3-day history matches a hand calculation; missing history → "not tradable".</p>
+
+<h3 id="c-strategy">7.8 Strategy</h3>
+<p><b>Responsibility:</b> given bars, ticks, time events and its own small state, emit <code>Signal</code>s (ENTER_LONG, EXIT with reason STOP/TARGET/TIME). <b>No I/O, no clock calls, no randomness.</b> Same inputs → same outputs.</p>
+<details><summary>Hint — contract shape</summary>
+<pre><code>public interface Strategy {
+    List&lt;Signal&gt; onBar(Bar bar, MarketContext ctx);
+    List&lt;Signal&gt; onTick(Tick tick, MarketContext ctx);     // for stop/target checks
+    List&lt;Signal&gt; onTimer(TimerKind kind, MarketContext ctx);
+    String version();   // "orb-rvol-v0.1"
+}</code></pre>
+<p><code>MarketContext</code> is a read-only view (opening range, RVOL, current position for the symbol). The strategy suggests; the RiskGate decides.</p></details>
+<p><b>Tests:</b> table-driven: each row is a small scenario (bars + expected signals). Include: breakout without RVOL → no signal; second breakout same day → no signal; stop hit; target hit; time exit.</p>
+
+<h3 id="c-risk">7.9 Risk gate</h3>
+<p><b>Responsibility:</b> turn an entry <code>Signal</code> into an <code>OrderRequest</code>, or reject it with a reason. Exits are always allowed (blocking an exit is dangerous).</p>
+<p>Checks, in order: kill switch → feed fresh → before cut-off → symbol tradable today → max open positions → size calculation → enough <b>free</b> cash (capital − reserved − used).</p>
+<p><b>Cash reservation:</b> when the order is created, reserve its estimated cost (price × qty + estimated charges). Release on reject/cancel; convert to used on fill.</p>
+<div class="box question"><p><span class="qid">S1-Q19</span> (scenario from the brief) Two symbols break out in the same second. Each needs ₹60,000; free cash is ₹1,00,000. Walk through what our design does, step by step. What would go wrong without reservation?</p></div>
+<p><b>Tests:</b> every rejection reason has a test; reservation + release keeps <code>free + reserved + used == capital</code> (an invariant).</p>
+
+<h3 id="oms">7.10 OMS and the order state machine</h3>
+<p><b>Responsibility:</b> own every order's lifecycle. Every change goes through one method that checks the transition is legal.</p>
+<pre class="diagram">            ┌───────────┐ submit  ┌───────────┐  ack   ┌───────────┐
+  create ──►│   NEW     │────────►│ SUBMITTED │───────►│ ACCEPTED  │
+            └───────────┘         └─────┬─────┘        └─────┬─────┘
+                                        │ timeout            │ partial fill
+                                        ▼                    ▼
+                                  ┌───────────┐       ┌──────────────────┐
+                                  │ UNKNOWN   │       │ PARTIALLY_FILLED │
+                                  └───────────┘       └──────────────────┘
+          terminal states:  FILLED   REJECTED   CANCELLED      (+ ? you decide)</pre>
+<div class="box question"><p><span class="qid">S1-Q20</span> Complete the transition table: for each state, list the allowed next states and the event that causes each. Where can <code>UNKNOWN</code> go, and what must happen before it moves? Which states are terminal?</p>
+<p><span class="qid">S1-Q21</span> (scenario from the brief) We send an order; after 5 seconds there is no reply. Why is "send it again" dangerous? What do we do instead? What does the <code>clientOrderId</code> have to do with it?</p></div>
+<details><summary>Hint 1</summary><p>An <code>enum OrderState</code> with a method <code>canTransitionTo(OrderState next)</code> (see <a href="coding-practices.html#enums">enums with behaviour</a>).</p></details>
+<details><summary>Hint 2</summary><p>The OMS keeps <code>Map&lt;String, Order&gt;</code> by clientOrderId. A fill for an unknown id, or a second fill that exceeds the ordered quantity, is an error you log loudly, not silently accept.</p></details>
+<p>In Stage 1 the paper broker answers instantly, so <code>UNKNOWN</code> only appears when we <b>simulate</b> a timeout in tests. That's intended: the code path must exist before real orders ever do.</p>
+<p><b>Tests:</b> every legal transition; every illegal one throws; duplicate fill ignored (idempotent); over-fill rejected.</p>
+
+<h3 id="c-paper">7.11 Paper broker and fill model</h3>
+<p><b>Responsibility:</b> implement <code>OrderGateway</code> without a real exchange. Decide when and at what price an order fills.</p>
+<ul>
+<li>Market buy: fill at the <b>next tick's</b> LTP <b>plus</b> slippage (e.g. 1 tick size), never at the signal bar's close (that price is already in the past).</li>
+<li>Stop exit: fill at the next tick at or after the trigger, minus slippage, even if that is far below the stop (gaps happen).</li>
+<li>Configurable: slippage ticks, latency (ms).</li>
+</ul>
+<div class="box question"><p><span class="qid">S1-Q22</span> Why must the paper broker use the <i>next</i> tick and not the current one? Give an example of how using the current price makes results look better than reality.</p></div>
+
+<h3 id="c-costs">7.12 Cost model</h3>
+<p><b>Responsibility:</b> compute every charge for one fill (side-aware). Rates from config. See the <a href="market-basics.html#costs">cost table</a>.</p>
+<p><b>Tests:</b> "golden" examples. Take 5–6 trades, calculate the charges with the broker's online brokerage calculator, put the expected numbers in a test table. Our model must match <b>to the paisa</b>. These same examples will later test the Python version (Stage 3).</p>
+<div class="box question"><p><span class="qid">S1-Q23</span> GST is charged on which components? Is rounding applied per charge or on the total? Find out from the broker's contract note or calculator and write down the rule you'll implement.</p></div>
+
+<h3 id="c-portfolio">7.13 Portfolio and P&amp;L</h3>
+<p><b>Responsibility:</b> positions per symbol (signed quantity, average price), cash (free/reserved/used), realised and unrealised P&amp;L, gross and net of charges.</p>
+<p><b>Invariants to test:</b> after a full round trip, net realised P&amp;L = (sell value − buy value) − total charges; position quantity never goes below 0 in long-only mode; cash buckets always sum to capital + realised P&amp;L.</p>
+
+<h3 id="c-engine">7.14 Engine loop, queue and timers (<code>app</code>)</h3>
+<p><b>Responsibility:</b> the single engine thread: take one event from the queue, route it, persist results, publish a status snapshot. Repeat.</p>
+<details><summary>Hint — shape</summary>
+<pre><code>while (running) {
+    EngineEvent e = queue.take();          // blocks until something arrives
+    switch (e) {
+        case TickReceived t -&gt; handleTick(t.tick());
+        case TimerFired f   -&gt; handleTimer(f);
+        case ControlCommand c -&gt; handleControl(c);
+    }
+    statusRef.set(buildSnapshot());          // volatile/AtomicReference for HTTP readers
+}</code></pre></details>
+<p><b>Timers:</b> a <code>ScheduledExecutorService</code> puts <code>TimerFired</code> events into the same queue at OR end, cut-off, exit time, and every few seconds for the stale check. Timers never change state themselves.</p>
+<div class="box question"><p><span class="qid">S1-Q24</span> Queue overflow policy: block the producer, drop the oldest, or conflate per symbol (keep only the newest tick per symbol)? Which is safest for bars and volume? (Careful: conflation loses intermediate prices; does that matter for high/low?)</p></div>
+<div class="box quest"><span class="label">Side quests that fit here</span><p><a href="side-quests.html#sq-queue">SQ-1 your own BlockingQueue</a>, <a href="side-quests.html#sq-pool">SQ-2 your own thread pool</a>, <a href="side-quests.html#sq-scheduler">SQ-4 your own scheduler</a>.</p></div>
+
+<h3 id="c-store">7.15 Persistence (<code>store</code>)</h3>
+<p><b>Responsibility:</b> save state changes durably; load them at startup. Business code depends on repository <b>interfaces</b>; the JDBC implementation is a detail.</p>
+<p>Proposed tables (adjust after <span class="qid">S1-Q05</span>):</p>
+<table>
+<tr><th>Table</th><th>Contents</th><th>Write pattern</th></tr>
+<tr><td><code>orders</code></td><td>clientOrderId, symbol, side, qty, type, state, reason, strategy version, timestamps</td><td>insert, then update state</td></tr>
+<tr><td><code>fills</code></td><td>clientOrderId, time, qty, price, charges breakdown</td><td>append only</td></tr>
+<tr><td><code>positions</code></td><td>symbol, qty, avg price, realised P&amp;L (current state)</td><td>upsert</td></tr>
+<tr><td><code>signals</code></td><td>time, symbol, type, inputs (OR high/low, RVOL), decision, reject reason</td><td>append only</td></tr>
+<tr><td><code>config_versions</code></td><td>hash, full config text, first used at</td><td>insert if new</td></tr>
+<tr><td><code>events</code></td><td>seq, time, type, JSON payload (a first simple event log)</td><td>append only</td></tr>
+</table>
+<p><b>Rule:</b> one event's changes are saved in <b>one transaction</b> (e.g. the fill row + the order state update + the position update), so a crash never leaves half of them.</p>
+<div class="box question"><p><span class="qid">S1-Q25</span> When exactly do we write: before applying the change in memory, or after? What can go wrong in each order if the process dies between the two steps? (This question leads straight into Stage 2.)</p></div>
+
+<h3 id="c-recovery">7.16 Recovery</h3>
+<p><b>Responsibility:</b> at startup, rebuild orders, positions and cash from the store, then apply a policy:</p>
+<ul>
+<li>Restart during the same trading day with open paper positions → resume managing them (stop/target/time exit), using the same OR values (persisted).</li>
+<li>Startup on a later day with positions still open → the broker would have squared them off: close them at the previous day's square-off price (from recorded data) and record it as "broker square-off (simulated)".</li>
+<li>Orders in <code>SUBMITTED</code>/<code>UNKNOWN</code> → reconcile (for paper: resolve deterministically and log).</li>
+</ul>
+<div class="box question"><p><span class="qid">S1-Q26</span> What must be persisted so that the engine, restarted at 11:00, makes the same decisions as if it had never stopped? (Think: opening ranges, "already traded today" flags, RVOL inputs.)</p></div>
+
+<h3 id="c-health">7.17 Feed health and reconnect</h3>
+<ul>
+<li>Overall stale: no tick from any symbol for X seconds during market hours.</li>
+<li>Per-symbol stale: no tick for Y seconds (some stocks are quiet, so Y &gt; X).</li>
+<li>Stale → entries blocked, status shows why; exits still managed (time exit always works).</li>
+<li>Reconnect with exponential backoff + jitter (1s, 2s, 4s… capped at 60s); resubscribe all symbols.</li>
+</ul>
+<div class="box quest"><span class="label">Side quest</span><p><a href="side-quests.html#sq-retry">SQ-6 retry with backoff and a circuit breaker</a>.</p></div>
+
+<h3 id="c-control">7.18 Kill switch and status HTTP (<code>control</code>)</h3>
+<ul>
+<li>Kill switch: a file flag (e.g. <code>run/entries-disabled</code> exists → disabled) or a DB flag, read via a <code>ControlCommand</code> event so only the engine thread changes state.</li>
+<li>HTTP: JDK built-in <code>com.sun.net.httpserver.HttpServer</code>, no framework. Read-only endpoints. Bind to localhost; reach it via SSH tunnel from your laptop (no public port).</li>
+</ul>
+<pre><code>GET /status   → {"mode":"PAPER","feed":"CONNECTED","lastTickAgeMs":120,"queueDepth":3,
+                 "entriesEnabled":true,"openPositions":2,"netPnlPaise":-12345,"strategy":"orb-rvol-v0.1"}</code></pre>
+<div class="box quest"><span class="label">Side quest</span><p><a href="side-quests.html#sq-http">SQ-7 a tiny HTTP server from a raw socket</a>.</p></div>
+
+<!-- ============================================================ -->
+<h2 id="build">8. Build plan: increments with definition of done</h2>
+<p>Each increment is small and ends with something runnable and tested. Estimates include reading and tests. Do them in order unless noted.</p>
+<table>
+<tr><th>#</th><th>Increment</th><th>Definition of done</th><th>Est.</th><th>Target week</th></tr>
+<tr><td>I0</td><td>Repo setup</td><td>Build tool chosen; <code>engine/</code> module; one passing JUnit test; <code>.gitignore</code> (secrets, data/); README "how to build"; ADRs for S1-Q02..Q05</td><td>1.5 h</td><td rowspan="3">9–14 Dec</td></tr>
+<tr><td>I1</td><td>Domain types + money</td><td>Records/classes from S1-Q15 with validation tests</td><td>2 h</td></tr>
+<tr><td>I2</td><td>Config + Clock + sessions</td><td>Config loads and validates; session phase tests with fixed clock</td><td>2 h</td></tr>
+<tr><td>I3</td><td>Upstox spike</td><td>Separate small program: authenticate, fetch 1-min historical candles for 1 symbol, and (during market hours) print live ticks for 5 symbols. Notes on fields/limits in <code>docs/decisions/</code></td><td>3 h</td><td rowspan="5">15–21 Dec</td></tr>
+<tr><td>I4</td><td>Recorder deployed early</td><td>Minimal app on the VM records ticks for all 50 symbols to daily files, every trading day from now on</td><td>2 h</td></tr>
+<tr><td>I5</td><td>Bar builder</td><td>All bar tests pass; replaying a recorded file produces bars</td><td>2 h</td></tr>
+<tr><td>I6</td><td>Opening range + volume profile + RVOL</td><td>Tests incl. "OR not available before end"; profile built from historical candles</td><td>3 h</td></tr>
+<tr><td>I7</td><td>Strategy</td><td>Table-driven scenario tests pass; version string recorded</td><td>2 h</td></tr>
+<tr><td>I8</td><td>Order state machine + OMS</td><td>Transition table (S1-Q20) implemented; legal/illegal/duplicate tests</td><td>2.5 h</td><td rowspan="5">22–28 Dec<br>(25 Dec holiday)</td></tr>
+<tr><td>I9</td><td>Cost model</td><td>Golden tests match broker calculator to the paisa</td><td>1.5 h</td></tr>
+<tr><td>I10</td><td>Paper broker + portfolio</td><td>Fill model + P&amp;L invariants tested</td><td>3 h</td></tr>
+<tr><td>I11</td><td>Risk gate + kill switch</td><td>Every reject reason tested; reservation invariant tested</td><td>2 h</td></tr>
+<tr><td>I12</td><td>Engine loop end-to-end on replay</td><td>One recorded day replayed through everything; trades + P&amp;L printed; queue depth counted</td><td>2.5 h</td></tr>
+<tr><td>I13</td><td>Persistence + recovery</td><td>Kill the process mid-replay, restart, final state equals an uninterrupted run</td><td>3 h</td><td rowspan="4">29 Dec → early Jan</td></tr>
+<tr><td>I14</td><td>Feed health + reconnect (live)</td><td>Pull the network/stop feed → entries blocked → reconnect → resumes</td><td>2 h</td></tr>
+<tr><td>I15</td><td>Status HTTP</td><td><code>/status</code> returns the JSON above</td><td>1.5 h</td></tr>
+<tr><td>I16</td><td>Deploy + runbook + observe</td><td>systemd service; daily token routine documented; ≥3 full sessions observed; limitations written down; tag <code>v0.1.0</code></td><td>3 h + observation</td></tr>
+</table>
+<p>Total ≈ 38 h. With 25–30 h before 30 Dec, a realistic result is: I0–I12 (+ maybe I13) by 30 Dec, and I13–I16 in the first week of January, unless you choose the cut order (<span class="qid">S1-Q01</span>).</p>
+<div class="box tip"><span class="label">Why I4 (recorder) is early</span><p>If your weekday hour is in the evening, you can't test against a live feed then. A recorder running on the VM during market hours gives you real data to replay at any time. It also forces an early first deployment, which always uncovers surprises.</p></div>
+
+<!-- ============================================================ -->
+<h2 id="tests">9. Test plan</h2>
+<table>
+<tr><th>Level</th><th>What</th><th>Examples</th></tr>
+<tr><td>Unit</td><td>One class, no I/O</td><td>Bar builder, OR, RVOL, strategy scenarios, state machine, cost model, portfolio invariants</td></tr>
+<tr><td>Component</td><td>Several classes, fake clock, in-memory store</td><td>Signal → risk → OMS → paper fill → position</td></tr>
+<tr><td>Replay</td><td>Whole engine on a recorded day</td><td>Same file twice → same trades (determinism check)</td></tr>
+<tr><td>Failure drills</td><td>On purpose</td><td>Kill -9 mid-session; disconnect feed; fill a full disk (or simulate DB error); toggle kill switch; simulated order timeout</td></tr>
+<tr><td>Adapter</td><td>Conversion of saved Upstox messages</td><td>Sample payloads → expected <code>Tick</code>s</td></tr>
+</table>
+
+<!-- ============================================================ -->
+<h2 id="deploy">10. Deployment and runbook</h2>
+<ul>
+<li>Build a single runnable JAR (with dependencies).</li>
+<li>VM: small Linux instance in an Indian region; install JDK 25; create a non-root user.</li>
+<li><code>systemd</code> service: restart on failure, logs to journal/file, environment file for the token (permissions 600, not in git).</li>
+<li>Daily routine: obtain a fresh token before 09:00 (or use the long-lived analytics token if it works for the feed). Document the exact steps.</li>
+<li>Backups: copy the DB file and tick files off the VM daily (even a simple <code>rsync</code> to your laptop).</li>
+<li>Runbook (<code>docs/runbook.md</code>): how to start/stop, check status, disable entries, read logs, recover after crash, what to do if the token expired.</li>
+</ul>
+<div class="box question"><p><span class="qid">S1-Q27</span> What should happen if the VM reboots at 10:30 during a trading day? Walk through systemd → app start → recovery → status, and list what you'd check on <code>/status</code>.</p></div>
+
+<!-- ============================================================ -->
+<h2 id="checks">11. Understanding checks</h2>
+<div class="box question">
+<p><span class="qid">S1-Q28</span> (pending from our first session) Without class names: list the steps from "strategy wants to buy RELIANCE" to "paper position recorded". Who checks what, and who decides the fill price?</p>
+<p><span class="qid">S1-Q29</span> Predict: if the engine thread takes 200 ms per event and 300 ticks/second arrive at 09:15, what happens to the queue after 10 seconds? What would you measure first?</p>
+<p><span class="qid">S1-Q30</span> Explain to a friend (5 sentences) why our paper results will probably be <i>better</i> than real results would be, even with slippage. What could we do to narrow that gap?</p>
+</div>
+
+<h3>Read during Stage 1</h3>
+<ul>
+<li><i>Java Concurrency in Practice</i>: ch. 1–3 (before I12), ch. 5 BlockingQueue section, ch. 6 executors.</li>
+<li>Martin Fowler, "The LMAX Architecture": <a href="https://martinfowler.com/articles/lmax.html">martinfowler.com/articles/lmax.html</a>.</li>
+<li>Upstox docs: <a href="https://upstox.com/developer/api-documentation/v3/get-market-data-feed/">Market Data Feed V3</a>, <a href="https://upstox.com/developer/api-documentation/get-token/">Get Token</a>; official Java SDK <a href="https://github.com/upstox/upstox-java">upstox/upstox-java</a>.</li>
+<li>Zerodha Varsity Module 7 (Markets and Taxation) for charges; Module 9 (Risk Management) for position sizing.</li>
+</ul>
+<footer>Last updated: 9 Dec 2026. This page will change as we build; decisions move from "proposal" to ADRs in <code>docs/decisions/</code>.</footer>
+</main>
+</div>
+</body>
+</html>

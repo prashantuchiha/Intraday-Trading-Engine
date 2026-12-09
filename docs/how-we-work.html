@@ -1,0 +1,110 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>How we work — Intraday Trading Engine</title>
+<link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+<div class="layout">
+<nav class="side">
+<a class="brand" href="index.html">Intraday Trading Engine</a>
+<div class="group">Start</div><ul>
+<li><a href="index.html">Home</a></li>
+<li><a href="how-we-work.html" class="active">How we work</a></li>
+</ul>
+<div class="group">Foundations</div><ul>
+<li><a href="market-basics.html">Market basics</a></li>
+<li><a href="architecture.html">Architecture</a></li>
+<li><a href="coding-practices.html">Coding practices</a></li>
+</ul>
+<div class="group">Stages</div><ul>
+<li><a href="stage-1-paper-trader.html">Stage 1 — Paper Trader</a></li>
+<li><a href="stage-2-event-log.html">Stage 2 — Event Log</a></li>
+</ul>
+<div class="group">Learning</div><ul>
+<li><a href="side-quests.html">Side quests</a></li>
+<li><a href="glossary.html">Glossary</a></li>
+<li><a href="resources.html">Resources</a></li>
+</ul>
+<div class="group">Your answers</div><ul>
+<li><a href="../answers/README.md">answers/ folder</a></li>
+</ul>
+</nav>
+<main>
+<h1>How we work</h1>
+<p class="lead">You write the core code. Claude mentors: asks questions, gives hints in levels, reviews your code, explains refactors and keeps the documentation honest.</p>
+
+<h2>1. The loop for every small piece of work</h2>
+<ol>
+<li><b>Agree the behaviour.</b> What should be observably true when this piece is done? (Example: "Given these 5 ticks, the bar builder outputs this one bar.")</li>
+<li><b>You propose a design.</b> A few sentences, or class names and method signatures. It's okay if it's wrong.</li>
+<li><b>Hints if stuck.</b> Open the hints one level at a time (see below). Try between hints.</li>
+<li><b>You write the code and the tests.</b></li>
+<li><b>Review.</b> In this order: (1) correctness and failure handling, (2) clarity and maintainability, (3) performance, only if we measured a problem.</li>
+<li><b>Refactor and verify.</b> Tests still pass; you can explain the change.</li>
+<li><b>Write it down.</b> A line in the learning log, an ADR if we made a real decision.</li>
+</ol>
+
+<h2>2. Progressive hints</h2>
+<p>Most tasks in this guide have collapsible hints. Click only the next one you need.</p>
+<details><summary>Hint 1 — direction</summary><p>A question or a nudge: "What happens if the same tick arrives twice?"</p></details>
+<details><summary>Hint 2 — shape</summary><p>The structure of a solution: "Keep a map from symbol to the current open bar."</p></details>
+<details><summary>Hint 3 — skeleton</summary><p>Method signatures or pseudo-code, no full implementation.</p></details>
+<p>Full code is given only when you explicitly ask for it, or when we agree a worked example is the best way to learn something. Boring setup (build files, test fixtures) can be given more directly, with an explanation.</p>
+<div class="box tip"><span class="label">Rule of thumb</span><p>Spend about 15 minutes stuck before opening the next hint. Stuck time is learning time, but only up to a point.</p></div>
+
+<h2>3. Questions and answers</h2>
+<p>Yellow boxes contain questions with an ID such as <span class="qid">S1-Q05</span>. There are three kinds:</p>
+<ul>
+<li><b>Decision questions</b>: you choose something for the project (e.g. which database). Your answer becomes an ADR.</li>
+<li><b>Understanding checks</b>: predict behaviour, trace a failure, explain a trade-off. These tell us what you already know so we don't reteach it.</li>
+<li><b>Design exercises</b>: sketch something before you code it.</li>
+</ul>
+<p>Write answers in <code>answers/&lt;page&gt;.md</code> under the matching heading. Commit with a message like <code>answers: S1-Q01..Q05</code>. In the next session Claude reads the file, replies under each answer with a <code>&gt; Feedback:</code> block, and updates the guide if your answer changed the plan.</p>
+
+<h2>4. Weekly rhythm (8–10 hours)</h2>
+<table>
+<tr><th>When</th><th>Time</th><th>What</th></tr>
+<tr><td>Mon–Fri</td><td>1 h each</td><td>~40 min coding one small task, ~20 min reading or answering questions</td></tr>
+<tr><td>Weekend</td><td>3–5 h total</td><td>Bigger build step or a side quest; deploy; weekly review</td></tr>
+<tr><td>End of week</td><td>15 min</td><td>Update <code>docs/learning-log.md</code>: what I built, what I learned, what is still unclear</td></tr>
+</table>
+<p>Every session ends with <b>one next task</b>, an estimate and a definition of done, small enough for one hour.</p>
+
+<h2>5. Git workflow</h2>
+<ul>
+<li>Keep <code>main</code> always buildable. Work on short branches: <code>feat/bar-builder</code>, <code>docs/stage-1-update</code>, <code>quest/thread-pool</code>.</li>
+<li>Small commits with clear messages: <code>engine: add Bar record and BarBuilder tests</code>.</li>
+<li>Open a pull request even though you are alone. Claude reviews PRs; it's also great interview practice.</li>
+<li>Never commit secrets (API keys, tokens). They live in environment variables or a file listed in <code>.gitignore</code>.</li>
+</ul>
+
+<h2>6. Definition of done (default)</h2>
+<ul>
+<li>Code compiles and all tests pass with one command.</li>
+<li>The new behaviour has at least one test that would fail if the behaviour broke.</li>
+<li>Names say what things are; comments explain <i>why</i>, not <i>what</i>.</li>
+<li>Docs touched if behaviour or decisions changed.</li>
+<li>You can explain the code without reading the hints.</li>
+</ul>
+
+<h2>7. Safety rules</h2>
+<div class="box warn"><span class="label">Non-negotiable</span>
+<ul>
+<li>No real-money orders, paid resources or broker account changes without your explicit instruction.</li>
+<li>Paper mode is the default. Switching to live is a deliberate, checked operation, never a config flip.</li>
+<li>Claude never claims it saved, tested or committed something unless that action actually succeeded.</li>
+</ul></div>
+
+<div class="box question"><span class="label">Questions</span>
+<p><span class="qid">HW-Q01</span> Which of the three hint levels do you think you will need most often, and why?</p>
+<p><span class="qid">HW-Q02</span> Do you want Claude to review via GitHub pull requests, or by reading the branch in a session? (PRs are recommended.)</p>
+</div>
+
+<footer>Last updated: 9 Dec 2026.</footer>
+</main>
+</div>
+</body>
+</html>

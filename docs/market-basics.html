@@ -1,0 +1,168 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Market basics — Intraday Trading Engine</title>
+<link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+<div class="layout">
+<nav class="side">
+<a class="brand" href="index.html">Intraday Trading Engine</a>
+<div class="group">Start</div><ul>
+<li><a href="index.html">Home</a></li>
+<li><a href="how-we-work.html">How we work</a></li>
+</ul>
+<div class="group">Foundations</div><ul>
+<li><a href="market-basics.html" class="active">Market basics</a></li>
+<li><a href="architecture.html">Architecture</a></li>
+<li><a href="coding-practices.html">Coding practices</a></li>
+</ul>
+<div class="group">Stages</div><ul>
+<li><a href="stage-1-paper-trader.html">Stage 1 — Paper Trader</a></li>
+<li><a href="stage-2-event-log.html">Stage 2 — Event Log</a></li>
+</ul>
+<div class="group">Learning</div><ul>
+<li><a href="side-quests.html">Side quests</a></li>
+<li><a href="glossary.html">Glossary</a></li>
+<li><a href="resources.html">Resources</a></li>
+</ul>
+<div class="group">Your answers</div><ul>
+<li><a href="../answers/README.md">answers/ folder</a></li>
+</ul>
+</nav>
+<main>
+<h1>Market basics (just enough)</h1>
+<p class="lead">You don't need to be a trader to build this. You need to know who does what, when the market is open, what an order is, and what trading costs. This page covers only that.</p>
+
+<div class="toc"><ol>
+<li><a href="#players">Who does what: exchange, broker, us</a></li>
+<li><a href="#data">What market data looks like</a></li>
+<li><a href="#session">A trading day on NSE</a></li>
+<li><a href="#orders">Orders and their life</a></li>
+<li><a href="#intraday">Intraday (MIS) rules</a></li>
+<li><a href="#costs">Costs: why they matter so much</a></li>
+<li><a href="#orb">The strategy idea: ORB + RVOL</a></li>
+</ol></div>
+
+<h2 id="players">1. Who does what</h2>
+<pre class="diagram">  Millions of traders
+          │  orders
+          ▼
+  ┌──────────────────┐   matches buy and sell orders,
+  │ Exchange (NSE)   │   publishes prices and volumes
+  └──────────────────┘
+          │  market data + order updates
+          ▼
+  ┌──────────────────┐   gives us an API: login, data feed,
+  │ Broker (Upstox)  │   order placement, charges, square-off
+  └──────────────────┘
+          │  WebSocket feed (ticks) / REST
+          ▼
+  ┌──────────────────┐   receives data for ~50 stocks,
+  │ OUR ENGINE       │   decides, simulates orders (paper),
+  └──────────────────┘   records everything</pre>
+<ul>
+<li>The <b>exchange</b> does the order matching. We never match orders ourselves.</li>
+<li>The <b>broker</b> is our gateway. In Stage 1 we only use its <b>data</b>; orders are simulated by our own paper broker.</li>
+<li>Our engine only sees <b>data</b> (prices, volumes, times). It does not know <i>why</i> a price moved (news, big funds, rumours). That is a real limit of the strategy.</li>
+</ul>
+
+<h2 id="data">2. What market data looks like</h2>
+<table>
+<tr><th>Term</th><th>Meaning</th></tr>
+<tr><td><b>Tick</b></td><td>One update for one stock: last traded price (LTP), time of that trade, cumulative volume for the day, sometimes best bid/ask.</td></tr>
+<tr><td><b>LTP</b></td><td>Last traded price.</td></tr>
+<tr><td><b>Volume</b></td><td>Number of shares traded. Feeds usually send <i>cumulative</i> day volume; the volume of one minute = difference between two cumulative values.</td></tr>
+<tr><td><b>Bar / candle (OHLCV)</b></td><td>Summary of a time window (e.g. 1 minute): Open, High, Low, Close price and Volume.</td></tr>
+<tr><td><b>Bid / Ask</b></td><td>Best price someone will buy at / sell at right now. The gap is the <b>spread</b>.</td></tr>
+<tr><td><b>Tick size</b></td><td>Smallest price step (e.g. ₹0.05 for many stocks; verify per instrument).</td></tr>
+<tr><td><b>Instrument key</b></td><td>The broker's ID for a stock (Upstox uses keys like <code>NSE_EQ|&lt;ISIN&gt;</code>). We map it to our own <code>Symbol</code>.</td></tr>
+</table>
+<div class="box warn"><span class="label">Real data is messy</span><p>Ticks can arrive late, out of order, duplicated, or with zero prices. Always use the <b>exchange timestamp</b> inside the tick to decide which minute a tick belongs to, not the time your computer received it.</p></div>
+
+<h2 id="session">3. A trading day on NSE (cash equity)</h2>
+<table>
+<tr><th>Time (IST)</th><th>Phase</th><th>What our engine does</th></tr>
+<tr><td>before 09:00</td><td>Closed</td><td>Start up, log in / load token, load config, load historical volume baselines, recover state</td></tr>
+<tr><td>09:00 – 09:15</td><td>Pre-open call auction (orders collected, one opening price discovered)</td><td>Connect feed, watch, no trading decisions</td></tr>
+<tr><td>09:15 – 15:30</td><td>Continuous trading</td><td>Build bars, form opening range, look for breakouts, manage paper positions</td></tr>
+<tr><td>our cut-off (e.g. 14:45)</td><td>—</td><td>Stop opening <i>new</i> positions (config value)</td></tr>
+<tr><td>our exit time (e.g. 15:00)</td><td>—</td><td>Close all paper positions ourselves, before the broker would</td></tr>
+<tr><td>after close</td><td>Closing auction session (rules changed in 2026)</td><td>End-of-day report, save, shut down feed</td></tr>
+</table>
+<div class="box warn"><span class="label">Times change: put them in config</span>
+<p>NSE session rules changed several times in 2026. From 3 Aug 2026 a Closing Auction Session (CAS) started for F&amp;O stocks, and a SEBI circular of 15 Oct 2026 revises it again from 7 Dec 2026 (reported: all stocks continuous until 15:30, then CAS 15:30–15:40). Broker auto square-off times (around 15:10–15:25) were not yet updated for that change at the time of research. <b>Verify on the official NSE and Upstox pages</b> and never hard-code a time in Java code. Market holidays (e.g. 25 Dec) also come from config.</p></div>
+
+<h2 id="orders">4. Orders and their life</h2>
+<table>
+<tr><th>Order type</th><th>Meaning</th></tr>
+<tr><td>Market</td><td>Buy/sell now at whatever price is available. (Via API, brokers now convert these to "market price protection" orders with a price limit.)</td></tr>
+<tr><td>Limit</td><td>Buy at this price or lower / sell at this price or higher. May not fill.</td></tr>
+<tr><td>Stop-loss (SL / SL-M)</td><td>Becomes active only when price crosses a trigger. Used to cap losses.</td></tr>
+</table>
+<p>An order is not just "done". It moves through <b>states</b>: created → sent → accepted by exchange → partly filled → fully filled, or rejected, or cancelled. Sometimes we send it and <b>never hear back</b> (timeout); then the outcome is <i>unknown</i>, not failed. Modelling this correctly is one of the most important things in Stage 1. See <a href="stage-1-paper-trader.html#oms">the order state machine</a>.</p>
+
+<h2 id="intraday">5. Intraday (MIS) rules</h2>
+<ul>
+<li><b>MIS</b> (Margin Intraday Square-off) positions must be closed the same day. If you don't close them, the broker closes them automatically near the end of the day (and charges extra).</li>
+<li>Our paper engine must therefore always close positions itself, earlier than the broker's time, and must also simulate "what if our engine crashed and the broker squared us off".</li>
+<li>Stage 1 trades <b>long only</b> (buy first, sell later). We design types so <b>short</b> (sell first, buy back) can be added later.</li>
+<li>Stocks have <b>price bands / circuit limits</b>: if price hits the band, trading may freeze. A breakout strategy must not assume it can always exit.</li>
+</ul>
+
+<h2 id="costs">6. Costs: why they matter so much</h2>
+<p>Every trade pays several charges. Our cost model must include all of them. Rates below were checked against Zerodha/Upstox charge pages around 30 Nov 2026. <b>Verify before coding</b>; rates change (the NSE rate changed in March 2026).</p>
+<table>
+<tr><th>Charge</th><th>Rate (NSE equity intraday)</th><th>Applied on</th></tr>
+<tr><td>Brokerage (Upstox)</td><td>₹20 or 0.1% per executed order, whichever is lower</td><td>each order</td></tr>
+<tr><td>STT</td><td>0.025%</td><td>sell side only</td></tr>
+<tr><td>NSE transaction charge</td><td>0.00307%</td><td>both sides</td></tr>
+<tr><td>SEBI turnover fee</td><td>₹10 per crore</td><td>both sides</td></tr>
+<tr><td>Stamp duty</td><td>0.003%</td><td>buy side only</td></tr>
+<tr><td>GST</td><td>18% on (brokerage + transaction charge + SEBI fee)</td><td>—</td></tr>
+</table>
+<h3>Worked example: buy and sell ₹10,000 of a stock</h3>
+<pre><code>brokerage      = 0.1% × 10,000 = 10 per order × 2 orders  = 20.00
+STT            = 0.025% × 10,000 (sell)                    =  2.50
+transaction    = 0.00307% × 20,000 (both sides)            =  0.61
+SEBI fee       = 10 / 1,00,00,000 × 20,000                 =  0.02
+stamp duty     = 0.003% × 10,000 (buy)                     =  0.30
+GST            = 18% × (20.00 + 0.61 + 0.02)               =  3.71
+-------------------------------------------------------------------
+total ≈ ₹27.15  ≈ 0.27% of the trade value, before slippage</code></pre>
+<p>So a trade must move about <b>0.27% in our favour just to break even</b> at this size. On ₹1,00,000 it is about ₹82.7 (≈0.083%) because brokerage is capped at ₹20. This is why small-capital intraday trading is hard, and why our evaluation must always be <b>net of costs</b>.</p>
+<div class="box tip"><span class="label">Slippage</span><p>Besides charges, you rarely get the exact price you saw. The difference is <b>slippage</b>. In paper trading we model it on purpose (e.g. "fill at the next tick price, worse by 1–2 ticks"). Being pessimistic is safer than being optimistic.</p></div>
+
+<h2 id="orb">7. The strategy idea: ORB + RVOL</h2>
+<p><b>Opening Range Breakout (ORB):</b> during the first N minutes after 09:15 (e.g. 15 minutes), record the highest and lowest price. That is the <i>opening range</i>. After it is formed, if price closes above the high, that is a possible long entry.</p>
+<p><b>Relative Volume (RVOL):</b> is today unusually active? Compare today's cumulative volume up to time <i>t</i> with the average cumulative volume up to the same time of day over the last N days. RVOL 1.0 = normal; 2.0 = twice as active as usual. We only take breakouts when RVOL is above a threshold, because a breakout on thin volume often fails.</p>
+<pre><code>OR_High  = max(price) for 09:15 ≤ t &lt; 09:15 + N minutes
+OR_Low   = min(price) in the same window
+RVOL(t)  = cumVolumeToday(t) / average over last K days of cumVolume(sameTimeOfDay t)
+
+Long entry   if a bar closes above OR_High AND RVOL(t) ≥ threshold AND risk allows
+Stop-loss    at OR_Low (or the range midpoint — to decide)
+Target       entry + R × (entry − stop)    (e.g. R = 2)
+Time exit    close everything at our exit time</code></pre>
+<p>The exact rules (every number and edge case) are written in the <a href="stage-1-paper-trader.html#strategy-spec">Stage 1 strategy specification</a>. That spec is <b>yours to finish</b>.</p>
+<div class="box warn"><span class="label">Look-ahead bias</span><p>At 09:20 the opening range is not known yet. At 10:00, today's RVOL may only use volume up to 10:00. Any calculation that accidentally uses future data makes results look great and is completely wrong. We will design the code so this mistake is hard to make.</p></div>
+
+<div class="box question"><span class="label">Questions</span>
+<p><span class="qid">MB-Q01</span> If our engine crashes at 11:00 with one open paper position and stays down all day, what happens to that position in real life (MIS)? What should our paper engine record when it restarts the next morning?</p>
+<p><span class="qid">MB-Q02</span> Using the cost table, roughly what are the total charges for buying and selling ₹50,000 of a stock? Show your working.</p>
+<p><span class="qid">MB-Q03</span> Why is it wrong to compute RVOL at 10:00 as "today's volume so far ÷ average full-day volume"? What would RVOL look like at 10:00 on a perfectly normal day with that wrong formula?</p>
+<p><span class="qid">MB-Q04</span> A tick with exchange time 09:29:59.8 reaches our engine at 09:30:00.3. Which minute bar does it belong to, and is it inside a 15-minute opening range?</p>
+</div>
+
+<h3>Read next</h3>
+<ul>
+<li>Zerodha Varsity, Module 1 "Introduction to Stock Markets", chapters on the stock market and exchanges: <a href="https://zerodha.com/varsity/module/introduction-to-stock-markets/">zerodha.com/varsity</a> (30–40 min).</li>
+<li>Upstox Market Data Feed V3 docs: <a href="https://upstox.com/developer/api-documentation/v3/get-market-data-feed/">upstox.com/developer</a>. Note which fields come in each mode.</li>
+</ul>
+<footer>Last updated: 9 Dec 2026. Numbers and session times must be re-verified against official sources before they go into config.</footer>
+</main>
+</div>
+</body>
+</html>
