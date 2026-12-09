@@ -1,0 +1,250 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Side quests — Intraday Trading Engine</title>
+<link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+<div class="layout">
+<nav class="side">
+<a class="brand" href="index.html">Intraday Trading Engine</a>
+<div class="group">Start</div><ul>
+<li><a href="index.html">Home</a></li>
+<li><a href="how-we-work.html">How we work</a></li>
+</ul>
+<div class="group">Foundations</div><ul>
+<li><a href="market-basics.html">Market basics</a></li>
+<li><a href="architecture.html">Architecture</a></li>
+<li><a href="coding-practices.html">Coding practices</a></li>
+</ul>
+<div class="group">Stages</div><ul>
+<li><a href="stage-1-paper-trader.html">Stage 1 — Paper Trader</a></li>
+<li><a href="stage-2-event-log.html">Stage 2 — Event Log</a></li>
+</ul>
+<div class="group">Learning</div><ul>
+<li><a href="side-quests.html" class="active">Side quests</a></li>
+<li><a href="glossary.html">Glossary</a></li>
+<li><a href="resources.html">Resources</a></li>
+</ul>
+<div class="group">Your answers</div><ul>
+<li><a href="../answers/README.md">answers/ folder</a></li>
+</ul>
+</nav>
+<main>
+<h1>Side quests: build it yourself to understand it</h1>
+<p class="lead">The engine uses the JDK's well-tested tools (<code>ArrayBlockingQueue</code>, <code>ExecutorService</code>, <code>CompletableFuture</code>…). Side quests are where you build simple versions of those tools <b>yourself</b>, so you understand what happens inside them.</p>
+
+<div class="box warn"><span class="label">Three rules for side quests</span>
+<ol>
+<li><b>Separate folder.</b> Code lives in <code>sidequests/</code>, never imported by <code>engine/</code>. A home-made thread pool does not run our trading engine unless it later earns that with tests, measurements and an ADR.</li>
+<li><b>Time-boxed.</b> Each quest has a time box. When time runs out, write down what you learned and what's unfinished, then stop. Return later if you want.</li>
+<li><b>Compare at the end.</b> Every quest ends by reading the JDK's real implementation (or docs) and writing 3–5 lines: what they do that you didn't, and why.</li>
+</ol></div>
+
+<div class="toc"><ol>
+<li><a href="#map">The concurrency map (read first)</a></li>
+<li><a href="#sq-queue">SQ-1 Your own BlockingQueue</a></li>
+<li><a href="#sq-pool">SQ-2 Your own thread pool</a></li>
+<li><a href="#sq-future">SQ-3 Your own Future / async with callbacks</a></li>
+<li><a href="#sq-scheduler">SQ-4 Your own scheduler (real and simulated time)</a></li>
+<li><a href="#sq-ring">SQ-5 Ring buffer</a></li>
+<li><a href="#sq-retry">SQ-6 Retry with backoff + circuit breaker</a></li>
+<li><a href="#sq-http">SQ-7 Tiny HTTP server from a socket</a></li>
+<li><a href="#sq-log">SQ-8 Append-only log file with checksums</a></li>
+<li><a href="#sq-serial">SQ-9 Tiny binary serializer</a></li>
+<li><a href="#sq-nio">SQ-10 Event loop with non-blocking I/O</a></li>
+<li><a href="#sq-test">SQ-11 (optional) Mini test runner with reflection</a></li>
+<li><a href="#order">Suggested order</a></li>
+</ol></div>
+
+<h2 id="map">1. The concurrency map (read first)</h2>
+<p>People use "async", "threads", "parallel" and "non-blocking" as if they mean the same thing. They don't.</p>
+<table>
+<tr><th>Word</th><th>Means</th><th>Everyday picture</th></tr>
+<tr><td><b>Concurrency</b></td><td>Several tasks are <i>in progress</i> in the same period</td><td>One cook handling three dishes by switching between them</td></tr>
+<tr><td><b>Parallelism</b></td><td>Several tasks run <i>at the same instant</i> on different CPU cores</td><td>Three cooks, each on one dish</td></tr>
+<tr><td><b>Blocking</b></td><td>The thread waits and does nothing until a result is ready</td><td>Standing at the oven until the cake is done</td></tr>
+<tr><td><b>Non-blocking</b></td><td>The call returns immediately; "not ready yet" is a valid answer</td><td>Peeking in the oven and walking away</td></tr>
+<tr><td><b>Asynchronous</b></td><td>You start work now and get the result <i>later</i> (callback, future, event)</td><td>Setting the oven timer; it rings when the cake is done</td></tr>
+</table>
+<p>Three common ways to handle many slow things (network, disk):</p>
+<ol>
+<li><b>Thread per task + blocking calls.</b> Simple to write. Each waiting thread costs memory. (Java's new <b>virtual threads</b> make threads very cheap, so this style is popular again.)</li>
+<li><b>Futures / callbacks.</b> Start the work, get a <code>Future</code>, attach "what to do next". A thread pool does the work.</li>
+<li><b>Event loop + non-blocking I/O.</b> <i>One</i> thread asks the OS "which sockets are ready?" and handles only those. No thread waits on a socket. (Node.js, Netty, Java NIO <code>Selector</code>.)</li>
+</ol>
+<div class="box tip"><span class="label">Hinglish mein</span><p>Thread pool banana aur async I/O samajhna alag cheezein hain. Thread pool mein bhi har thread network pe ruka (blocked) ho sakta hai. Asli non-blocking I/O mein ek hi thread OS se poochta hai "kaunsa socket ready hai?" aur sirf wahi kaam karta hai. SQ-2 aur SQ-3 pehli style sikhate hain, SQ-10 doosri.</p></div>
+<p>Our engine uses a fourth idea on top: the <b>single writer</b>. Many sources, one thread that owns state, connected by a queue. SQ-1 builds that queue.</p>
+
+<!-- ============================================================ -->
+<h2 id="sq-queue">2. SQ-1 Your own BlockingQueue</h2>
+<p><span class="pill">fits Stage 1, before I12</span><span class="pill">time box 3 h</span><span class="pill">concepts: monitors, wait/notify, locks, conditions, happens-before</span></p>
+<p><b>Why:</b> the feed thread and the engine thread talk through a bounded blocking queue. Building one shows you exactly what "thread-safe" and "blocking" mean.</p>
+<p><b>Goal:</b> <code>MyBlockingQueue&lt;E&gt;</code> with a fixed capacity: <code>put(e)</code> waits while full, <code>take()</code> waits while empty, <code>offer(e)</code> returns <code>false</code> immediately if full, <code>size()</code>.</p>
+<p><b>Levels:</b></p>
+<ol>
+<li>Version A with <code>synchronized</code>, <code>wait()</code>, <code>notifyAll()</code> and an array used as a circular buffer.</li>
+<li>Version B with <code>ReentrantLock</code> and two <code>Condition</code>s (<code>notFull</code>, <code>notEmpty</code>).</li>
+<li>Stretch: <code>poll(timeout)</code>; handle <code>InterruptedException</code> correctly.</li>
+</ol>
+<details><summary>Hint 1</summary><p>Why must the waiting check be in a <code>while</code> loop and not an <code>if</code>? Look up "spurious wakeup".</p></details>
+<details><summary>Hint 2</summary><p>State: <code>Object[] items; int head, tail, count;</code>. All reads and writes of these happen while holding the same lock.</p></details>
+<details><summary>Hint 3</summary>
+<pre><code>public synchronized void put(E e) throws InterruptedException {
+    while (count == items.length) wait();
+    // store at tail, advance tail with wrap-around, count++
+    notifyAll();
+}</code></pre></details>
+<p><b>Done when:</b> a test starts 4 producer threads each putting 100,000 numbers and 4 consumer threads taking them; the consumers together receive every number exactly once; the test passes 50 times in a row. Also a test that <code>put</code> really blocks when full (use a latch and a timeout).</p>
+<p><b>Compare:</b> read <code>java.util.concurrent.ArrayBlockingQueue</code> source. Why do they use one lock and two conditions?</p>
+<div class="box question"><p><span class="qid">SQ1-Q1</span> What goes wrong if you use <code>notify()</code> instead of <code>notifyAll()</code> in version A with several producers and consumers? Describe a sequence of events that gets stuck.</p></div>
+
+<!-- ============================================================ -->
+<h2 id="sq-pool">3. SQ-2 Your own thread pool</h2>
+<p><span class="pill">after SQ-1</span><span class="pill">time box 3 h</span><span class="pill">concepts: worker threads, task queue, rejection, shutdown</span></p>
+<p><b>Goal:</b> <code>MyThreadPool implements Executor</code> with N worker threads taking <code>Runnable</code>s from your SQ-1 queue.</p>
+<ol>
+<li><code>execute(Runnable)</code>; workers loop forever taking tasks.</li>
+<li>A task that throws must not kill the worker (or the pool must replace it).</li>
+<li>Rejection policy when the queue is full: throw, run in caller, or drop (make it a constructor parameter, as an interface).</li>
+<li><code>shutdown()</code> (finish queued tasks, accept no new ones) and <code>shutdownNow()</code> (interrupt workers).</li>
+<li>Stretch: <code>awaitTermination(timeout)</code>.</li>
+</ol>
+<details><summary>Hint 1</summary><p>How does a worker blocked in <code>take()</code> learn that the pool is shutting down? Two classic answers: interrupt it, or put a special "poison pill" task in the queue.</p></details>
+<details><summary>Hint 2</summary><p>The rejection policy is a perfect small use of an interface + several implementations (strategy pattern), not inheritance.</p></details>
+<p><b>Done when:</b> 10,000 tasks incrementing an <code>AtomicLong</code> finish with the right total; a throwing task doesn't reduce the number of live workers; shutdown completes queued work; tests prove the rejection policies.</p>
+<p><b>Compare:</b> <code>ThreadPoolExecutor</code>: core vs max pool size, keep-alive, and the built-in rejection policies.</p>
+
+<!-- ============================================================ -->
+<h2 id="sq-future">4. SQ-3 Your own Future: async with callbacks</h2>
+<p><span class="pill">after SQ-2</span><span class="pill">time box 4 h</span><span class="pill">concepts: promises, completion, callbacks, composition, timeouts</span></p>
+<p><b>Why:</b> this is "implement async yourself". Later we'll call broker REST APIs with timeouts, and an order submission's outcome may be <i>unknown</i>. Futures with timeouts model that directly.</p>
+<p><b>Goal:</b> <code>MyFuture&lt;T&gt;</code>:</p>
+<ol>
+<li><code>complete(T)</code>, <code>fail(Throwable)</code>, both only once (later calls ignored or rejected).</li>
+<li><code>get()</code> blocks until done; <code>get(timeout)</code> throws on timeout.</li>
+<li><code>onComplete(callback)</code>: runs immediately if already done, otherwise when done.</li>
+<li><code>map(fn)</code> and <code>flatMap(fn)</code> return new futures (chaining).</li>
+<li><code>MyFuture.supplyAsync(supplier, executor)</code> using your SQ-2 pool.</li>
+<li>Stretch: <code>allOf(futures...)</code>; <code>orTimeout(duration, scheduler)</code>.</li>
+</ol>
+<details><summary>Hint 1</summary><p>State: not done / succeeded with value / failed with error, plus a list of callbacks waiting. The hard bug: a callback registered at the same moment the future completes is never run. How do you prevent that race?</p></details>
+<details><summary>Hint 2</summary><p>Hold one lock while (a) checking "done?" and adding a callback, and (b) setting the result and taking the callback list. Run callbacks <i>outside</i> the lock. Why outside?</p></details>
+<details><summary>Hint 3</summary>
+<pre><code>public &lt;R&gt; MyFuture&lt;R&gt; map(Function&lt;T, R&gt; fn) {
+    MyFuture&lt;R&gt; next = new MyFuture&lt;&gt;();
+    onComplete(result -&gt; { /* if success: next.complete(fn.apply(value)) (catch!) else next.fail(error) */ });
+    return next;
+}</code></pre></details>
+<p><b>Done when:</b> tests cover: callback before/after completion, double completion, exception inside <code>map</code> becomes a failed future, timeout, a chain of 3 async steps on the pool.</p>
+<p><b>Compare:</b> <code>CompletableFuture</code>: <code>thenApply</code> vs <code>thenApplyAsync</code> (which thread runs your callback?), <code>exceptionally</code>, <code>orTimeout</code>. Then write 5 lines on how virtual threads change when you'd use futures at all.</p>
+<div class="box question"><p><span class="qid">SQ3-Q1</span> Your future times out after 5 s, but the work behind it finishes at 6 s and succeeds. In the context of submitting an order, what does that mean, and why is "timeout" not the same as "failed"?</p></div>
+
+<!-- ============================================================ -->
+<h2 id="sq-scheduler">5. SQ-4 Your own scheduler (real and simulated time)</h2>
+<p><span class="pill">Stage 1 timers, Stage 2 replay</span><span class="pill">time box 3 h</span><span class="pill">concepts: priority queue, delayed tasks, time as an input</span></p>
+<p><b>Goal:</b> <code>schedule(task, atInstant)</code> and <code>scheduleAtFixedRate(task, period)</code>.</p>
+<ol>
+<li>Real-time version: one thread, a <code>PriorityQueue</code> ordered by due time, sleeps until the next task is due (or until a new earlier task arrives).</li>
+<li><b>Simulated</b> version: no thread, no sleeping. <code>advanceTo(Instant t)</code> runs every task due up to <code>t</code> in order. This is what replay needs: "run timers between these two ticks".</li>
+<li>Both implement the same interface.</li>
+</ol>
+<details><summary>Hint</summary><p>For the real-time version, waking up early when an <i>earlier</i> task is added is the tricky part: use <code>Condition.awaitNanos</code> and <code>signal</code> on insert.</p></details>
+<p><b>Done when:</b> simulated scheduler test: tasks at 09:30, 14:30, 15:00 run in order when advancing from 09:00 to 15:30; fixed-rate task runs the right number of times. Real one: drift measured over 1 minute.</p>
+<p><b>Compare:</b> <code>ScheduledThreadPoolExecutor</code> and its <code>DelayedWorkQueue</code>.</p>
+
+<!-- ============================================================ -->
+<h2 id="sq-ring">6. SQ-5 Ring buffer</h2>
+<p><span class="pill">any time</span><span class="pill">time box 2 h (+2 h stretch)</span><span class="pill">concepts: circular arrays, rolling windows, (stretch) lock-free SPSC</span></p>
+<ol>
+<li>Fixed-size ring buffer of <code>long</code>s with <code>add</code>, <code>get(i)</code> (i = 0 newest), <code>sum()</code>/<code>average()</code> in O(1) using a running sum.</li>
+<li>Use: rolling average volume of the last N bars without shifting arrays.</li>
+<li>Stretch: single-producer/single-consumer lock-free queue with two <code>AtomicLong</code> sequence counters (the core idea of the LMAX Disruptor). Measure against <code>ArrayBlockingQueue</code> with JMH.</li>
+</ol>
+<p><b>Done when:</b> tests for wrap-around and averages; stretch has a benchmark result written down with your machine's specs.</p>
+
+<!-- ============================================================ -->
+<h2 id="sq-retry">7. SQ-6 Retry with backoff + circuit breaker</h2>
+<p><span class="pill">Stage 1, I14 reconnect</span><span class="pill">time box 2.5 h</span><span class="pill">concepts: exponential backoff, jitter, failure isolation</span></p>
+<ol>
+<li><code>Retry.call(action, policy)</code>: max attempts, initial delay, multiplier, max delay, jitter, which exceptions are retryable. Uses an injected clock/sleeper so tests run instantly.</li>
+<li><code>CircuitBreaker</code>: CLOSED → (N failures) → OPEN (fail fast for T seconds) → HALF_OPEN (try one) → CLOSED or OPEN. Another state machine!</li>
+</ol>
+<div class="box question"><p><span class="qid">SQ6-Q1</span> Why add random jitter to backoff delays? Imagine 1,000 clients reconnecting to the same server after an outage.</p>
+<p><span class="qid">SQ6-Q2</span> Which operations must <b>never</b> be retried automatically in our system? (Think about order submission.)</p></div>
+
+<!-- ============================================================ -->
+<h2 id="sq-http">8. SQ-7 Tiny HTTP server from a socket</h2>
+<p><span class="pill">Stage 1, I15</span><span class="pill">time box 3 h</span><span class="pill">concepts: TCP, sockets, the HTTP/1.1 text protocol, thread-per-connection</span></p>
+<ol>
+<li><code>ServerSocket</code> on a port; for each connection, read the request line and headers as text; reply with a status line, headers (<code>Content-Type</code>, <code>Content-Length</code>) and a JSON body.</li>
+<li>Route <code>GET /status</code> and return 404 for anything else.</li>
+<li>Handle each connection on your SQ-2 thread pool, then try virtual threads (<code>Executors.newVirtualThreadPerTaskExecutor()</code>).</li>
+<li>Test with <code>curl -v</code> and your browser. Stretch: keep-alive.</li>
+</ol>
+<p><b>Compare:</b> the JDK's <code>com.sun.net.httpserver.HttpServer</code> (which the engine will use). What did it handle that you skipped (chunked encoding, keep-alive, malformed requests, slow clients)?</p>
+
+<!-- ============================================================ -->
+<h2 id="sq-log">9. SQ-8 Append-only log file with checksums</h2>
+<p><span class="pill">Stage 2</span><span class="pill">time box 5 h</span><span class="pill">concepts: file I/O, framing, CRC32, fsync, crash recovery</span></p>
+<p><b>Goal:</b> <code>AppendLog</code> that stores byte records durably.</p>
+<pre><code>record format on disk:
+  [4 bytes length][4 bytes CRC32 of payload][8 bytes seq][payload bytes]</code></pre>
+<ol>
+<li><code>append(byte[]) → seq</code>, using <code>FileChannel</code>; <code>force(false)</code> per call or per batch (configurable).</li>
+<li><code>readFrom(seq)</code> iterator.</li>
+<li>On open: scan; if the last record is incomplete or its CRC doesn't match, truncate it and report.</li>
+<li>Stretch: segment files (roll over at N MB), an index file for fast <code>readFrom</code>.</li>
+</ol>
+<p><b>Done when:</b> tests that (a) write 100k records, reopen and read them back; (b) chop the file at a random byte, reopen and recover all complete records; (c) flip one byte, detect it. Measure appends/second with and without <code>force</code>.</p>
+<p><b>Compare:</b> read how Kafka or SQLite's WAL describe their file formats (overview level).</p>
+
+<!-- ============================================================ -->
+<h2 id="sq-serial">10. SQ-9 Tiny binary serializer</h2>
+<p><span class="pill">Stage 2</span><span class="pill">time box 3 h</span><span class="pill">concepts: encoding, byte order, versioning</span></p>
+<ol>
+<li>Encode/decode 3 of our event records with <code>ByteBuffer</code> (ints, longs, strings as length + UTF-8 bytes).</li>
+<li>Add a version byte; make v2 of one event with an extra field; v2 reader reads v1 data with a default.</li>
+<li>Compare size and speed with JSON for 1 million events.</li>
+</ol>
+
+<!-- ============================================================ -->
+<h2 id="sq-nio">11. SQ-10 Event loop with non-blocking I/O</h2>
+<p><span class="pill">after SQ-7</span><span class="pill">time box 4 h</span><span class="pill">concepts: Selector, readiness, partial reads/writes, event loop</span></p>
+<p><b>Why:</b> to really understand "async I/O" as opposed to "a thread pool". WebSocket libraries (like the one under the Upstox SDK) are built on this.</p>
+<ol>
+<li>An echo server using <code>ServerSocketChannel</code>, <code>SocketChannel</code> in non-blocking mode, and one <code>Selector</code> on <b>one thread</b>.</li>
+<li>Handle partial reads/writes: keep a buffer per connection.</li>
+<li>Open 1,000 client connections from a test; observe that one thread serves them all.</li>
+<li>Stretch: turn SQ-7 into a non-blocking HTTP server.</li>
+</ol>
+<div class="box question"><p><span class="qid">SQ10-Q1</span> In the event loop, what happens to all other connections if one request handler does a slow database call? How do real frameworks avoid that?</p></div>
+
+<!-- ============================================================ -->
+<h2 id="sq-test">12. SQ-11 (optional) Mini test runner with reflection</h2>
+<p><span class="pill">any time, for fun</span><span class="pill">time box 2 h</span><span class="pill">concepts: annotations, reflection, how JUnit works</span></p>
+<p>Create a <code>@MyTest</code> annotation; a runner that finds annotated methods in a class, runs each, catches assertion errors and prints a summary. Then read how JUnit 5 discovers tests.</p>
+
+<h2 id="order">13. Suggested order</h2>
+<table>
+<tr><th>When</th><th>Quests</th></tr>
+<tr><td>Stage 1 (Dec)</td><td>Only if ahead of plan: SQ-1. Otherwise postpone; the milestone comes first.</td></tr>
+<tr><td>Early Jan (between stages)</td><td>SQ-1 → SQ-2 → SQ-3 (the async trilogy) → SQ-6</td></tr>
+<tr><td>Stage 2 (Jan–Feb)</td><td>SQ-4, SQ-8, SQ-9</td></tr>
+<tr><td>Later / any weekend</td><td>SQ-5, SQ-7, SQ-10, SQ-11</td></tr>
+</table>
+<p>For each quest, add a short entry to <code>answers/side-quests.md</code>: time spent, what worked, what surprised you, your "compare with JDK" notes.</p>
+
+<h3>Read alongside</h3>
+<ul>
+<li><i>Java Concurrency in Practice</i>: ch. 5 (building blocks), ch. 6 (task execution), ch. 8 (thread pools), ch. 14 (building custom synchronizers: exactly SQ-1), ch. 16 (memory model).</li>
+<li>Oracle docs: <code>java.util.concurrent</code> package summary; <a href="https://openjdk.org/jeps/444">JEP 444 Virtual Threads</a>.</li>
+<li>Martin Thompson / LMAX Disruptor technical paper (for SQ-5 stretch).</li>
+</ul>
+<footer>Last updated: 9 Dec 2026.</footer>
+</main>
+</div>
+</body>
+</html>

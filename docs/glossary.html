@@ -1,0 +1,109 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Glossary — Intraday Trading Engine</title>
+<link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+<div class="layout">
+<nav class="side">
+<a class="brand" href="index.html">Intraday Trading Engine</a>
+<div class="group">Start</div><ul>
+<li><a href="index.html">Home</a></li>
+<li><a href="how-we-work.html">How we work</a></li>
+</ul>
+<div class="group">Foundations</div><ul>
+<li><a href="market-basics.html">Market basics</a></li>
+<li><a href="architecture.html">Architecture</a></li>
+<li><a href="coding-practices.html">Coding practices</a></li>
+</ul>
+<div class="group">Stages</div><ul>
+<li><a href="stage-1-paper-trader.html">Stage 1 — Paper Trader</a></li>
+<li><a href="stage-2-event-log.html">Stage 2 — Event Log</a></li>
+</ul>
+<div class="group">Learning</div><ul>
+<li><a href="side-quests.html">Side quests</a></li>
+<li><a href="glossary.html" class="active">Glossary</a></li>
+<li><a href="resources.html">Resources</a></li>
+</ul>
+<div class="group">Your answers</div><ul>
+<li><a href="../answers/README.md">answers/ folder</a></li>
+</ul>
+</nav>
+<main>
+<h1>Glossary</h1>
+<p class="lead">Short, plain definitions. If a word on any page confuses you and isn't here, ask, and we'll add it.</p>
+
+<h2>Trading and markets</h2>
+<table>
+<tr><th>Term</th><th>Meaning</th></tr>
+<tr><td>NSE</td><td>National Stock Exchange of India; where our stocks trade.</td></tr>
+<tr><td>Broker</td><td>Company that connects us to the exchange (Upstox, Zerodha). Gives APIs.</td></tr>
+<tr><td>Tick</td><td>One market data update for one instrument.</td></tr>
+<tr><td>LTP</td><td>Last traded price.</td></tr>
+<tr><td>OHLCV / bar / candle</td><td>Open, High, Low, Close, Volume over a time window.</td></tr>
+<tr><td>Bid / Ask / Spread</td><td>Best buy price / best sell price / the gap between them.</td></tr>
+<tr><td>Tick size</td><td>Smallest allowed price step.</td></tr>
+<tr><td>Pre-open session</td><td>09:00–09:15 call auction that discovers the opening price.</td></tr>
+<tr><td>CAS</td><td>Closing Auction Session, introduced on NSE in 2026, rules revised again from 7 Dec 2026.</td></tr>
+<tr><td>MIS</td><td>Intraday product; positions auto-closed by the broker near day end.</td></tr>
+<tr><td>Square-off</td><td>Closing a position.</td></tr>
+<tr><td>Long / Short</td><td>Buy first then sell (profit if price rises) / sell first then buy back (profit if price falls).</td></tr>
+<tr><td>Slippage</td><td>Difference between the price you expected and the price you got.</td></tr>
+<tr><td>STT</td><td>Securities Transaction Tax.</td></tr>
+<tr><td>Paper trading</td><td>Simulated trading with no real money.</td></tr>
+<tr><td>ORB</td><td>Opening Range Breakout strategy.</td></tr>
+<tr><td>RVOL</td><td>Relative volume: today's volume vs usual volume at the same time of day.</td></tr>
+<tr><td>Circuit limit / price band</td><td>Maximum allowed price move in a day; trading may halt at the limit.</td></tr>
+<tr><td>P&amp;L (realised / unrealised)</td><td>Profit and loss from closed positions / from open positions at current price.</td></tr>
+<tr><td>Look-ahead bias</td><td>Accidentally using information from the future in a decision or a test.</td></tr>
+<tr><td>Survivorship bias</td><td>Testing only on stocks that exist today, ignoring ones that disappeared.</td></tr>
+</table>
+
+<h2>Software and system design</h2>
+<table>
+<tr><th>Term</th><th>Meaning</th></tr>
+<tr><td>Adapter (ports and adapters)</td><td>A class that translates between an external system (broker) and our own types.</td></tr>
+<tr><td>ADR</td><td>Architecture Decision Record: a short file explaining a decision, the options and the consequences.</td></tr>
+<tr><td>Invariant</td><td>A rule that must always be true (e.g. "free + reserved + used cash = capital").</td></tr>
+<tr><td>State machine</td><td>A fixed set of states and the allowed moves between them.</td></tr>
+<tr><td>Idempotent</td><td>Doing it twice has the same effect as doing it once.</td></tr>
+<tr><td>Single writer</td><td>Only one thread may change a piece of state.</td></tr>
+<tr><td>Bounded queue</td><td>A queue with a maximum size.</td></tr>
+<tr><td>Backpressure</td><td>How a slow consumer pushes back on a fast producer (block, drop, conflate).</td></tr>
+<tr><td>Conflation</td><td>Keeping only the newest value per key when overloaded.</td></tr>
+<tr><td>Race condition</td><td>A bug where the result depends on the timing of threads.</td></tr>
+<tr><td>Happens-before</td><td>Java memory model rule that guarantees one thread sees another thread's writes.</td></tr>
+<tr><td>volatile</td><td>Java keyword: reads see the latest write from any thread (visibility, not atomicity).</td></tr>
+<tr><td>Virtual thread</td><td>Very cheap Java thread (JDK 21+), good for many blocking I/O tasks.</td></tr>
+<tr><td>Future / Promise</td><td>A placeholder for a result that will arrive later.</td></tr>
+<tr><td>Event loop</td><td>One thread that repeatedly waits for ready events and handles them.</td></tr>
+<tr><td>Event sourcing</td><td>Storing the sequence of events as the truth; state is calculated from them.</td></tr>
+<tr><td>WAL</td><td>Write-ahead log: record a change durably before applying it.</td></tr>
+<tr><td>Snapshot</td><td>Saved state at a point in the log, to speed up recovery.</td></tr>
+<tr><td>Projection / read model</td><td>A view derived from events for one purpose (e.g. positions table).</td></tr>
+<tr><td>CQRS</td><td>Separating the model that writes from the model(s) that read.</td></tr>
+<tr><td>Deterministic</td><td>Same inputs always give the same outputs.</td></tr>
+<tr><td>fsync</td><td>Force data from OS memory onto the disk.</td></tr>
+<tr><td>Reconciliation</td><td>Comparing our records with another source of truth (broker) and fixing differences.</td></tr>
+<tr><td>p50 / p99</td><td>50th / 99th percentile: half / 99% of measurements are faster than this.</td></tr>
+<tr><td>LSP</td><td>Liskov Substitution Principle: a subtype must work wherever its parent type is expected.</td></tr>
+<tr><td>Composition</td><td>Building behaviour by holding other objects ("has-a") instead of inheriting ("is-a").</td></tr>
+</table>
+
+<h2>ML (for later stages)</h2>
+<table>
+<tr><th>Term</th><th>Meaning</th></tr>
+<tr><td>Baseline</td><td>The simple method a model must beat (our rules-only strategy).</td></tr>
+<tr><td>Leakage</td><td>Training data contains information that wouldn't be available at prediction time.</td></tr>
+<tr><td>Walk-forward validation</td><td>Train on the past, test on the following period, move forward, repeat.</td></tr>
+<tr><td>Purging / embargo</td><td>Removing training samples that overlap in time with test samples.</td></tr>
+<tr><td>Calibration</td><td>Whether a predicted "70%" really happens about 70% of the time.</td></tr>
+</table>
+<footer>Last updated: 9 Dec 2026.</footer>
+</main>
+</div>
+</body>
+</html>

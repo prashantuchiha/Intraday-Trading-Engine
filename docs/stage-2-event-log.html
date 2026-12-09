@@ -1,0 +1,243 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Stage 2 — Event Log &amp; Replay — Intraday Trading Engine</title>
+<link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+<div class="layout">
+<nav class="side">
+<a class="brand" href="index.html">Intraday Trading Engine</a>
+<div class="group">Start</div><ul>
+<li><a href="index.html">Home</a></li>
+<li><a href="how-we-work.html">How we work</a></li>
+</ul>
+<div class="group">Foundations</div><ul>
+<li><a href="market-basics.html">Market basics</a></li>
+<li><a href="architecture.html">Architecture</a></li>
+<li><a href="coding-practices.html">Coding practices</a></li>
+</ul>
+<div class="group">Stages</div><ul>
+<li><a href="stage-1-paper-trader.html">Stage 1 — Paper Trader</a></li>
+<li><a href="stage-2-event-log.html" class="active">Stage 2 — Event Log</a></li>
+</ul>
+<div class="group">Learning</div><ul>
+<li><a href="side-quests.html">Side quests</a></li>
+<li><a href="glossary.html">Glossary</a></li>
+<li><a href="resources.html">Resources</a></li>
+</ul>
+<div class="group">Your answers</div><ul>
+<li><a href="../answers/README.md">answers/ folder</a></li>
+</ul>
+</nav>
+<main>
+<h1>Stage 2 — Event Log &amp; Replay</h1>
+<p class="lead">Make every trading day reproducible. Every input and every decision becomes an event in an append-only log. From the log we can rebuild state after a crash and replay any day to get exactly the same trades and P&amp;L.</p>
+<p><span class="pill">Jan – mid-Feb 2027</span><span class="pill">status: not started</span><span class="pill">depends on Stage 1</span></p>
+
+<div class="toc"><ol>
+<li><a href="#why">Why we need this</a></li>
+<li><a href="#concepts">Concepts, from simple to deep</a></li>
+<li><a href="#requirements">Requirements</a></li>
+<li><a href="#envelope">Design: the event envelope and catalogue</a></li>
+<li><a href="#write">Design: the write path</a></li>
+<li><a href="#storage">Design: where the log lives</a></li>
+<li><a href="#recovery">Design: recovery with snapshots</a></li>
+<li><a href="#determinism">Design: deterministic replay</a></li>
+<li><a href="#evolution">Design: changing events over time</a></li>
+<li><a href="#build">Build plan</a></li>
+<li><a href="#tests">Tests</a></li>
+<li><a href="#checks">Understanding checks</a></li>
+</ol></div>
+
+<h2 id="why">1. Why we need this</h2>
+<p>After Stage 1 our database tells us the <b>current</b> state: "RELIANCE position = 0, realised P&amp;L = −₹412". It doesn't tell us <b>how</b> we got there. When something looks wrong ("why did it buy at 09:47 when RVOL was low?"), log files help a little, but you can't <b>re-run</b> the day and watch it happen again.</p>
+<p>An event log fixes that. Think of a bank: the balance is not the truth; the list of transactions is the truth, and the balance is calculated from it.</p>
+<div class="box tip"><span class="label">Hinglish mein</span><p>Database ki table ek photo hai: abhi kya haal hai. Event log poori video hai: kya hua, kis order mein. Photo se video nahi bana sakte, par video se kisi bhi moment ki photo nikaal sakte ho.</p></div>
+<p>It also prepares later stages: Stage 3 compares Python backtests against Java replays of the same days; Stage 4 needs exact records of what the system knew at each moment.</p>
+
+<h2 id="concepts">2. Concepts, from simple to deep</h2>
+<table>
+<tr><th>Concept</th><th>Plain meaning</th><th>Example in our system</th></tr>
+<tr><td><b>Command</b></td><td>A request that <i>may</i> be refused</td><td>"Enter long RELIANCE" (risk may reject it)</td></tr>
+<tr><td><b>Event</b></td><td>A fact that already happened; never changes; past tense</td><td><code>OrderSubmitted</code>, <code>FillReceived</code>, <code>EntryRejected</code></td></tr>
+<tr><td><b>State</b></td><td>The result of applying all events so far</td><td>Positions, cash, order states</td></tr>
+<tr><td><b>Append-only log</b></td><td>You only add at the end; you never edit or delete</td><td>The <code>events</code> table/file</td></tr>
+<tr><td><b>Sequence number</b></td><td>A gap-free counter giving every event a total order</td><td><code>seq = 1, 2, 3…</code></td></tr>
+<tr><td><b>Event sourcing</b></td><td>State is <i>derived</i> from events instead of stored directly</td><td><code>state = fold(apply, emptyState, events)</code></td></tr>
+<tr><td><b>Write-ahead log (WAL)</b></td><td>Write what you're about to do <i>before</i> doing it, so a crash can be repaired</td><td>Databases do this internally; we do it for our engine</td></tr>
+<tr><td><b>Snapshot</b></td><td>A saved copy of state at sequence N, to avoid replaying from the very beginning</td><td>State at end of each day</td></tr>
+<tr><td><b>Projection / read model</b></td><td>A view built from events for a specific purpose</td><td>The <code>positions</code> table, the status JSON, a daily report</td></tr>
+<tr><td><b>Idempotent handler</b></td><td>Applying the same event twice has the same effect as once</td><td>A duplicate fill doesn't double the position</td></tr>
+<tr><td><b>Determinism</b></td><td>Same inputs in the same order → exactly the same outputs</td><td>Replay of 12 Jan gives the same 7 trades</td></tr>
+</table>
+<p>Two kinds of events matter for replay:</p>
+<ul>
+<li><b>Inputs</b> (from outside): ticks, timer firings, kill-switch commands, broker replies. Replay needs <i>all</i> of them.</li>
+<li><b>Decisions/outputs</b> (from our logic): signals, rejections, orders, fills, position changes. Replay <i>re-creates</i> these and compares them with the recorded ones.</li>
+</ul>
+
+<h2 id="requirements">3. Requirements</h2>
+<table>
+<tr><th>ID</th><th>Requirement</th></tr>
+<tr><td>FR-2.1</td><td>Every state change in the engine is caused by exactly one event, appended to the log with a sequence number and timestamp before the change is visible to anyone.</td></tr>
+<tr><td>FR-2.2</td><td>State can be rebuilt from (latest snapshot + later events) and must equal the state the engine had before shutdown.</td></tr>
+<tr><td>FR-2.3</td><td>A command-line tool <code>replay --date YYYY-MM-DD</code> runs the engine on that day's recorded inputs with a simulated clock and reports differences from the recorded decisions.</td></tr>
+<tr><td>FR-2.4</td><td>Replay of the same inputs with the same strategy version and config gives byte-identical decision events.</td></tr>
+<tr><td>FR-2.5</td><td>Events carry a schema version; old logs remain readable after event classes change.</td></tr>
+<tr><td>FR-2.6</td><td>A corrupted or half-written last record is detected at startup and handled by a documented rule.</td></tr>
+<tr><td>FR-2.7</td><td>A daily reconciliation report: orders vs fills vs positions vs cash, flagging any mismatch.</td></tr>
+<tr><td>NFR-2.1</td><td>Appending must not make tick processing miss the Stage 1 latency target; measure p50/p99 before and after.</td></tr>
+<tr><td>NFR-2.2</td><td>Log size per day measured and documented; retention policy decided.</td></tr>
+</table>
+
+<h2 id="envelope">4. Design: the event envelope and catalogue</h2>
+<p>Every event is wrapped in the same "envelope" so the storage and replay code doesn't care what's inside.</p>
+<pre><code>record EventEnvelope(
+    long seq,               // gap-free, assigned by the log
+    Instant time,           // event time (exchange or simulated clock), NOT wall-clock at write
+    String type,            // "FillReceived"
+    int schemaVersion,      // 1, 2, ...
+    String strategyVersion, // "orb-rvol-v0.1"
+    String configHash,      // which config was active
+    byte[] payload          // the serialized event body
+) {}</code></pre>
+<div class="box question"><p><span class="qid">S2-Q01</span> Why should <code>time</code> be the event's own time (from the tick or the simulated clock) and not "when we wrote it to disk"? What breaks in replay if we use wall-clock time?</p></div>
+<h3>Event catalogue (first draft)</h3>
+<table>
+<tr><th>Event</th><th>Kind</th><th>Key fields</th></tr>
+<tr><td><code>SessionStarted</code></td><td>input</td><td>date, config hash, strategy version, symbols</td></tr>
+<tr><td><code>TickReceived</code></td><td>input</td><td>symbol, exchange time, LTP, cumulative volume</td></tr>
+<tr><td><code>TimerFired</code></td><td>input</td><td>kind (OR_END, CUTOFF, EXIT, STALE_CHECK), time</td></tr>
+<tr><td><code>ControlCommand</code></td><td>input</td><td>entries enabled/disabled, by whom</td></tr>
+<tr><td><code>FeedStatusChanged</code></td><td>input</td><td>connected/stale, reason</td></tr>
+<tr><td><code>BarClosed</code></td><td>derived</td><td>the bar</td></tr>
+<tr><td><code>OpeningRangeFixed</code></td><td>decision</td><td>symbol, high, low</td></tr>
+<tr><td><code>SignalGenerated</code></td><td>decision</td><td>symbol, type, inputs (OR, RVOL, price)</td></tr>
+<tr><td><code>EntryRejected</code></td><td>decision</td><td>signal ref, reason</td></tr>
+<tr><td><code>OrderCreated</code> / <code>OrderStateChanged</code></td><td>decision</td><td>clientOrderId, from → to, reason</td></tr>
+<tr><td><code>CashReserved</code> / <code>CashReleased</code></td><td>decision</td><td>amount, order ref</td></tr>
+<tr><td><code>FillReceived</code></td><td>input (from broker, simulated in paper)</td><td>clientOrderId, qty, price, charges</td></tr>
+<tr><td><code>PositionChanged</code></td><td>decision</td><td>symbol, new qty, avg price, realised P&amp;L</td></tr>
+<tr><td><code>SessionEnded</code></td><td>input</td><td>time, summary</td></tr>
+</table>
+<div class="box question"><p><span class="qid">S2-Q02</span> Ticks are about 95% of all events by count. Option A: keep ticks only in the daily tick files from Stage 1 and log only the other events. Option B: put ticks in the same log. Which do you choose? What does each mean for replay, ordering between ticks and timers, and disk size?</p>
+<p><span class="qid">S2-Q03</span> Should <code>BarClosed</code> be logged at all, given that bars can be recomputed from ticks? What's the argument for logging derived events?</p></div>
+
+<h2 id="write">5. Design: the write path</h2>
+<p>For each incoming event the engine thread does:</p>
+<pre class="diagram">  input event ──► 1. append input to log (seq N)
+                  2. run logic (pure)  ──► list of decision events
+                  3. append decision events (seq N+1 …)
+                  4. apply all to in-memory state
+                  5. update projections (positions table, status snapshot)</pre>
+<p>The golden rule: <b>log first, then apply</b>. If we crash after step 3 but before step 4, recovery replays the log and reaches the same state. If we applied first and crashed before logging, the change would be lost or, worse, an order might be sent with no record.</p>
+<p><b>Durability vs speed:</b> making each append durable means forcing it to disk (<code>fsync</code> / <code>FileChannel.force</code>), which can take milliseconds. Options:</p>
+<table>
+<tr><th>Option</th><th>Durability</th><th>Speed</th></tr>
+<tr><td>fsync every event</td><td>Best</td><td>Slowest</td></tr>
+<tr><td>Group commit: fsync once per batch (e.g. all events from one input, or every 10 ms)</td><td>Lose at most one batch</td><td>Good</td></tr>
+<tr><td>Let the OS decide</td><td>May lose seconds on power loss</td><td>Fastest</td></tr>
+</table>
+<div class="box question"><p><span class="qid">S2-Q04</span> In paper mode, which option would you pick, and would your answer change for live orders? Rule of thumb to consider: anything that will cause an <i>external effect</i> (sending a real order) must be durable <i>before</i> the effect happens.</p></div>
+
+<h2 id="storage">6. Design: where the log lives</h2>
+<table>
+<tr><th></th><th>A. DB table (extend Stage 1 <code>events</code>)</th><th>B. Our own append-only file</th></tr>
+<tr><td>Effort</td><td>Low: SQL insert in the same transaction as projections</td><td>Higher: framing, checksums, recovery code</td></tr>
+<tr><td>Atomic with projections</td><td>Yes (one transaction)</td><td>No: needs "log is truth, projections rebuilt"</td></tr>
+<tr><td>Learning value</td><td>Medium</td><td>High: file I/O, fsync, binary formats, corruption handling</td></tr>
+<tr><td>Speed</td><td>Fine for our volume</td><td>Very fast</td></tr>
+</table>
+<p>Proposal: use <b>A</b> for the engine (simple, proven), and build <b>B</b> as <a href="side-quests.html#sq-log">side quest SQ-8</a>. If B turns out robust and measurably useful, we can adopt it later with an ADR.</p>
+<div class="box question"><p><span class="qid">S2-Q05</span> Do you agree with A for the engine and B as a side quest, or do you want to try B in the engine directly? What would make you confident B is safe enough?</p></div>
+
+<h2 id="recovery">7. Design: recovery with snapshots</h2>
+<pre class="diagram">  startup:
+    snapshot = latest snapshot (state at seq S), or empty state
+    for each event with seq &gt; S, in order:
+        state = apply(state, event)
+    verify: projections == state (or rebuild projections)
+    continue live from seq = last + 1</pre>
+<ul>
+<li>Take a snapshot at <code>SessionEnded</code> (end of day). During the day, replaying from the morning snapshot is fast enough (thousands of events, not millions, if ticks live elsewhere).</li>
+<li>The <code>apply</code> function must be <b>pure</b>: no I/O, no clock, no sending orders. Replaying must never re-send anything to a broker.</li>
+<li>Torn last record (crash in the middle of a write): detect with a length + checksum; truncate the broken tail; log a warning.</li>
+</ul>
+<div class="box question"><p><span class="qid">S2-Q06</span> During recovery we re-apply an <code>OrderStateChanged(SUBMITTED)</code> event. Why must recovery <b>not</b> call <code>OrderGateway.submit()</code> again? How does your design make that impossible rather than just "remembered"?</p></div>
+
+<h2 id="determinism">8. Design: deterministic replay</h2>
+<p>Determinism is harder than it sounds. Each of these can make two runs differ:</p>
+<table>
+<tr><th>Source of non-determinism</th><th>Fix</th></tr>
+<tr><td><code>Instant.now()</code> anywhere in logic</td><td>Inject <code>Clock</code>; in replay the clock is set from event times</td></tr>
+<tr><td>Real timers (<code>ScheduledExecutorService</code>) firing "around" a tick</td><td>Timers become events in the input stream; in replay a simulated scheduler emits them at exact times between ticks</td></tr>
+<tr><td><code>HashMap</code>/<code>HashSet</code> iteration order</td><td>Use <code>LinkedHashMap</code>/<code>TreeMap</code> where order affects output (e.g. which symbol is processed first)</td></tr>
+<tr><td>Random IDs (<code>UUID.randomUUID()</code>)</td><td>Deterministic IDs: <code>date + sequence</code></td></tr>
+<tr><td>Multiple threads changing state</td><td>Single writer (already in Stage 1)</td></tr>
+<tr><td>Floating-point differences</td><td>Money in paise; ratios computed the same way every time</td></tr>
+<tr><td>Config or strategy version changed</td><td>Recorded in the envelope; replay uses the recorded ones by default</td></tr>
+</table>
+<p><b>Replay modes:</b></p>
+<ul>
+<li><code>replay --date D</code>: same version, compare decisions with the recorded log → should be identical.</li>
+<li><code>replay --date D --strategy-version new</code>: what <i>would</i> the new version have done? Differences are expected and reported. (This is where research starts.)</li>
+</ul>
+<div class="box quest"><span class="label">Side quests that fit here</span><p><a href="side-quests.html#sq-scheduler">SQ-4 a scheduler with simulated time</a>, <a href="side-quests.html#sq-serial">SQ-9 a tiny serializer</a>, <a href="side-quests.html#sq-log">SQ-8 an append-only log file</a>.</p></div>
+
+<h2 id="evolution">9. Design: changing events over time</h2>
+<p>We will add fields to events. Old logs must still load.</p>
+<ul>
+<li>Every event has <code>schemaVersion</code>.</li>
+<li>Prefer <b>adding</b> optional fields; never rename or reuse a field with a different meaning.</li>
+<li>When a breaking change is unavoidable: write an <b>upcaster</b> that converts v1 → v2 while reading.</li>
+<li>Keep a few real old logs as test fixtures; a test loads them after every change.</li>
+</ul>
+<div class="box question"><p><span class="qid">S2-Q07</span> JSON or a binary format (your own, or something like Protocol Buffers) for payloads? Compare: readability, size, speed, schema evolution, number of dependencies.</p></div>
+
+<h2 id="build">10. Build plan</h2>
+<table>
+<tr><th>#</th><th>Increment</th><th>Definition of done</th><th>Est.</th></tr>
+<tr><td>E1</td><td>Measure first</td><td>p50/p99 tick-processing time, queue depth and events/day recorded from Stage 1 runs (JFR or simple timers)</td><td>2 h</td></tr>
+<tr><td>E2</td><td>Envelope + catalogue</td><td>Sealed event interface; envelope; serializer; round-trip tests for every event type</td><td>3 h</td></tr>
+<tr><td>E3</td><td>Log-first write path</td><td>Engine appends before applying; all state changes go through <code>apply(state, event)</code></td><td>4 h</td></tr>
+<tr><td>E4</td><td>Remove non-determinism</td><td>Clock, IDs, ordered maps, timers-as-events; a test runs the same day twice and compares event lists byte by byte</td><td>3 h</td></tr>
+<tr><td>E5</td><td>Recovery from log + snapshot</td><td>Kill -9 at random points (script, 20 runs) → recovered state always equals uninterrupted run</td><td>4 h</td></tr>
+<tr><td>E6</td><td><code>replay</code> CLI + diff report</td><td>Replays a recorded day; prints identical/different decisions with first difference highlighted</td><td>3 h</td></tr>
+<tr><td>E7</td><td>Reconciliation report</td><td>Daily orders/fills/positions/cash check; mismatches fail loudly</td><td>2 h</td></tr>
+<tr><td>E8</td><td>Schema evolution drill</td><td>Add a field to one event; old fixture logs still replay</td><td>2 h</td></tr>
+<tr><td>E9</td><td>Re-measure + ADR</td><td>Latency before/after compared; ADR on durability option (S2-Q04) with numbers</td><td>1.5 h</td></tr>
+</table>
+<p>Total ≈ 25 h ≈ 3 weeks, plus side quests SQ-8 and SQ-9 (~6–8 h) → about 4–5 weeks in Jan–Feb.</p>
+
+<h2 id="tests">11. Tests</h2>
+<ul>
+<li><b>Round trip:</b> serialize → deserialize every event type → equal.</li>
+<li><b>Replay equality:</b> <code>rebuild(log) == liveState</code> after every recorded day.</li>
+<li><b>Determinism:</b> two replays of the same day produce identical bytes.</li>
+<li><b>Crash injection:</b> kill at random event numbers; recover; compare.</li>
+<li><b>Corruption:</b> cut the last record in half; flip a byte; startup detects it.</li>
+<li><b>Idempotency:</b> apply the same fill event twice → state unchanged the second time.</li>
+<li><b>Old logs:</b> fixture logs from earlier schema versions still load.</li>
+</ul>
+
+<h2 id="checks">12. Understanding checks</h2>
+<div class="box question">
+<p><span class="qid">S2-Q08</span> Explain event sourcing to someone who knows only CRUD apps, using a bank account example. Then explain one thing that is <i>harder</i> with event sourcing than with CRUD.</p>
+<p><span class="qid">S2-Q09</span> The engine appended event 1,042 and crashed before applying it. On restart, what happens to event 1,042? What if it was half-written?</p>
+<p><span class="qid">S2-Q10</span> You changed the strategy and replayed last Tuesday: 2 trades differ. How do you find out whether that's the intended change or a determinism bug?</p>
+</div>
+
+<h3>Read during Stage 2</h3>
+<ul>
+<li>Martin Fowler, "Event Sourcing" and "CQRS" (martinfowler.com). (40 min)</li>
+<li><i>Designing Data-Intensive Applications</i> (2nd ed., 2026): chapter on storage engines (logs, log-structured storage) and the chapter on encoding and evolution.</li>
+<li>Martin Fowler, "The LMAX Architecture": re-read the part on how they recover with event sourcing and snapshots.</li>
+</ul>
+<footer>Last updated: 9 Dec 2026. This page will be revised after Stage 1, using what we learned and measured.</footer>
+</main>
+</div>
+</body>
+</html>

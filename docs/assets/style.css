@@ -1,0 +1,80 @@
+/* Shared style for the learning guide. Plain CSS, no frameworks, works offline. */
+:root {
+  --bg: #fbfaf7;
+  --fg: #1f2328;
+  --muted: #5b6470;
+  --line: #d9dde3;
+  --accent: #1f6feb;
+  --code-bg: #f2f4f7;
+  --q-bg: #fff8e6;
+  --q-line: #e3b341;
+  --tip-bg: #eaf5ee;
+  --tip-line: #2da44e;
+  --warn-bg: #fdecec;
+  --warn-line: #cf222e;
+  --quest-bg: #f1ecfb;
+  --quest-line: #8250df;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #15181c; --fg: #e6e8eb; --muted: #9aa4af; --line: #30363d;
+    --accent: #58a6ff; --code-bg: #1f242b;
+    --q-bg: #2a2412; --tip-bg: #13261a; --warn-bg: #2d1416; --quest-bg: #221a33;
+  }
+}
+* { box-sizing: border-box; }
+html { font-size: 17px; }
+body {
+  margin: 0; background: var(--bg); color: var(--fg);
+  font-family: -apple-system, "Segoe UI", Roboto, "Noto Sans", Helvetica, Arial, sans-serif;
+  line-height: 1.6;
+}
+.layout { display: grid; grid-template-columns: 250px minmax(0, 1fr); min-height: 100vh; }
+nav.side {
+  border-right: 1px solid var(--line); padding: 1.2rem 1rem; position: sticky; top: 0;
+  height: 100vh; overflow-y: auto; font-size: 0.9rem;
+}
+nav.side .brand { font-weight: 700; margin-bottom: 1rem; display: block; color: var(--fg); text-decoration: none; }
+nav.side ul { list-style: none; padding: 0; margin: 0 0 1rem; }
+nav.side li { margin: 0.25rem 0; }
+nav.side a { color: var(--muted); text-decoration: none; }
+nav.side a:hover, nav.side a.active { color: var(--accent); }
+nav.side .group { text-transform: uppercase; font-size: 0.72rem; letter-spacing: 0.06em; color: var(--muted); margin-top: 1rem; }
+main { max-width: 920px; padding: 2rem 2.5rem 5rem; }
+h1 { font-size: 2rem; line-height: 1.2; margin-top: 0; }
+h2 { margin-top: 2.6rem; padding-top: 0.6rem; border-top: 1px solid var(--line); }
+h3 { margin-top: 1.8rem; }
+a { color: var(--accent); }
+.lead { font-size: 1.1rem; color: var(--muted); }
+code, pre { font-family: "JetBrains Mono", "SFMono-Regular", Consolas, Menlo, monospace; font-size: 0.86em; }
+code { background: var(--code-bg); padding: 0.1em 0.35em; border-radius: 4px; }
+pre { background: var(--code-bg); padding: 1rem; border-radius: 8px; overflow-x: auto; line-height: 1.45; }
+pre code { background: none; padding: 0; }
+table { border-collapse: collapse; width: 100%; margin: 1rem 0; font-size: 0.92rem; }
+th, td { border: 1px solid var(--line); padding: 0.45rem 0.6rem; text-align: left; vertical-align: top; }
+th { background: var(--code-bg); }
+.box { border-left: 4px solid; border-radius: 6px; padding: 0.8rem 1rem; margin: 1.2rem 0; }
+.box > :first-child { margin-top: 0; }
+.box > :last-child { margin-bottom: 0; }
+.box .label { font-weight: 700; font-size: 0.8rem; text-transform: uppercase; letter-spacing: 0.05em; display: block; margin-bottom: 0.3rem; }
+.question { background: var(--q-bg); border-color: var(--q-line); }
+.tip { background: var(--tip-bg); border-color: var(--tip-line); }
+.warn { background: var(--warn-bg); border-color: var(--warn-line); }
+.quest { background: var(--quest-bg); border-color: var(--quest-line); }
+.qid { font-family: monospace; font-weight: 700; }
+details { border: 1px solid var(--line); border-radius: 6px; padding: 0.4rem 0.8rem; margin: 0.5rem 0; }
+details summary { cursor: pointer; font-weight: 600; }
+details[open] summary { margin-bottom: 0.5rem; }
+.pill { display: inline-block; font-size: 0.75rem; padding: 0.05rem 0.5rem; border-radius: 99px; border: 1px solid var(--line); color: var(--muted); margin-right: 0.3rem; }
+.grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 1rem; }
+.card { border: 1px solid var(--line); border-radius: 8px; padding: 1rem; }
+.card h3 { margin-top: 0; }
+.diagram { white-space: pre; }
+.toc { border: 1px solid var(--line); border-radius: 8px; padding: 0.8rem 1.2rem; }
+.toc ol { margin: 0; }
+footer { margin-top: 4rem; color: var(--muted); font-size: 0.85rem; border-top: 1px solid var(--line); padding-top: 1rem; }
+@media (max-width: 800px) {
+  .layout { grid-template-columns: 1fr; }
+  nav.side { position: static; height: auto; border-right: none; border-bottom: 1px solid var(--line); }
+  main { padding: 1.2rem; }
+}

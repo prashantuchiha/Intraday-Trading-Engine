@@ -1,0 +1,29 @@
+# Secrets — never commit
+.env
+*.env
+secrets/
+*token*
+!**/*Token*.java
+
+# Recorded market data and local databases
+data/
+*.db
+*.sqlite
+
+# Build output
+target/
+build/
+.gradle/
+out/
+*.class
+
+# IDE / OS
+.idea/
+*.iml
+.vscode/
+.DS_Store
+
+# Python
+__pycache__/
+.venv/
+*.pyc

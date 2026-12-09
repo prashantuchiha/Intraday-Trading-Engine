@@ -1,0 +1,347 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Coding practices — Intraday Trading Engine</title>
+<link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+<div class="layout">
+<nav class="side">
+<a class="brand" href="index.html">Intraday Trading Engine</a>
+<div class="group">Start</div><ul>
+<li><a href="index.html">Home</a></li>
+<li><a href="how-we-work.html">How we work</a></li>
+</ul>
+<div class="group">Foundations</div><ul>
+<li><a href="market-basics.html">Market basics</a></li>
+<li><a href="architecture.html">Architecture</a></li>
+<li><a href="coding-practices.html" class="active">Coding practices</a></li>
+</ul>
+<div class="group">Stages</div><ul>
+<li><a href="stage-1-paper-trader.html">Stage 1 — Paper Trader</a></li>
+<li><a href="stage-2-event-log.html">Stage 2 — Event Log</a></li>
+</ul>
+<div class="group">Learning</div><ul>
+<li><a href="side-quests.html">Side quests</a></li>
+<li><a href="glossary.html">Glossary</a></li>
+<li><a href="resources.html">Resources</a></li>
+</ul>
+<div class="group">Your answers</div><ul>
+<li><a href="../answers/README.md">answers/ folder</a></li>
+</ul>
+</nav>
+<main>
+<h1>Coding practices</h1>
+<p class="lead">How we write Java in this project and, more importantly, <b>why</b>. Each rule here solves a real problem. When a rule doesn't help in a situation, we discuss it instead of following it blindly.</p>
+
+<div class="toc"><ol>
+<li><a href="#naming">Naming</a></li>
+<li><a href="#encapsulation">Classes and encapsulation</a></li>
+<li><a href="#inheritance">Inheritance: what, when, how</a></li>
+<li><a href="#composition">Interfaces and composition</a></li>
+<li><a href="#sealed">Sealed types, records and pattern matching</a></li>
+<li><a href="#enums">Enums with behaviour</a></li>
+<li><a href="#immutability">Immutability</a></li>
+<li><a href="#money">Money and numbers</a></li>
+<li><a href="#time">Time</a></li>
+<li><a href="#errors">Errors, exceptions and null</a></li>
+<li><a href="#di">Dependencies: pass them in</a></li>
+<li><a href="#testing">Testing</a></li>
+<li><a href="#comments">Comments, logging</a></li>
+<li><a href="#solid">SOLID in one table</a></li>
+<li><a href="#review">Review checklist</a></li>
+</ol></div>
+
+<h2 id="naming">1. Naming</h2>
+<ul>
+<li>Names describe <b>what something is in our domain</b>: <code>OpeningRange</code>, <code>reservedCash</code>, <code>isStale()</code>. Avoid <code>Manager</code>, <code>Helper</code>, <code>Util</code>, <code>data</code>, <code>temp</code> unless nothing better exists.</li>
+<li>Booleans read like questions: <code>entriesEnabled</code>, <code>hasOpenPosition()</code>.</li>
+<li>Units in names when there is no type for them: <code>timeoutMillis</code>, <code>pricePaise</code>.</li>
+<li>Methods are verbs (<code>submit</code>, <code>applyFill</code>); classes are nouns.</li>
+<li>Same idea, same word everywhere. If the docs say "fill", the code doesn't say "execution" in one place and "trade" in another.</li>
+</ul>
+
+<h2 id="encapsulation">2. Classes and encapsulation</h2>
+<p>A class should own <b>one idea</b> and protect its own rules (its <i>invariants</i>). Outsiders ask it to do things; they don't reach inside and change fields.</p>
+<pre><code>// ❌ Anyone can break the rules: quantity could become negative, avgPrice inconsistent
+public class Position {
+    public int quantity;
+    public long avgPricePaise;
+}
+
+// ✅ The class enforces its own rules
+public final class Position {
+    private int quantity;
+    private long avgPricePaise;
+
+    public void applyBuy(int qty, long pricePaise) {
+        if (qty &lt;= 0) throw new IllegalArgumentException("qty must be positive: " + qty);
+        // ...update quantity and average price together, so they never disagree
+    }
+    public int quantity() { return quantity; }
+}</code></pre>
+<p>Public setters for every field are usually a sign that the class has no rules of its own. Ask: "who is allowed to change this, and when?"</p>
+
+<h2 id="inheritance">3. Inheritance: what, when, how</h2>
+<h3>3.1 What it is</h3>
+<p>Inheritance (<code>class B extends A</code>) means two things at once:</p>
+<ol>
+<li><b>B reuses A's code</b> (fields and methods).</li>
+<li><b>B is a kind of A</b>: anywhere the program expects an <code>A</code>, a <code>B</code> must work correctly. This second part is the important one.</li>
+</ol>
+<p>Rule 2 has a name: the <b>Liskov Substitution Principle (LSP)</b>. If you can't honestly say "a B can be used anywhere an A is expected, without surprises", don't use inheritance.</p>
+
+<h3>3.2 The classic trap: inheriting for code reuse</h3>
+<pre><code>// Goal: count how many elements were ever added to a set.
+public class CountingSet&lt;E&gt; extends HashSet&lt;E&gt; {
+    private int addCount = 0;
+
+    @Override public boolean add(E e) {
+        addCount++;
+        return super.add(e);
+    }
+    @Override public boolean addAll(Collection&lt;? extends E&gt; c) {
+        addCount += c.size();
+        return super.addAll(c);
+    }
+    public int addCount() { return addCount; }
+}
+
+CountingSet&lt;String&gt; s = new CountingSet&lt;&gt;();
+s.addAll(List.of("a", "b", "c"));
+System.out.println(s.addCount());   // prints 6, not 3 !</code></pre>
+<p>Why 6? Because <code>HashSet.addAll</code> internally calls <code>add</code> for each element, and our overridden <code>add</code> counts again. We depended on a <b>hidden implementation detail</b> of the parent. If a future JDK changes that detail, our class breaks silently. This is the <b>fragile base class</b> problem. (Example from <i>Effective Java</i>, Item 18.)</p>
+<div class="box tip"><span class="label">Composition fixes it</span>
+<pre><code>public final class CountingSet&lt;E&gt; {
+    private final Set&lt;E&gt; inner = new HashSet&lt;&gt;();   // HAS-A set, not IS-A set
+    private int addCount = 0;
+
+    public boolean add(E e) { addCount++; return inner.add(e); }
+    public boolean addAll(Collection&lt;? extends E&gt; c) {
+        addCount += c.size();
+        return inner.addAll(c);    // inner's internal calls no longer reach our add()
+    }
+    public int addCount() { return addCount; }
+}</code></pre>
+<p>Now we only depend on the <i>public contract</i> of <code>Set</code>, not on how <code>HashSet</code> is written inside.</p></div>
+
+<h3>3.3 When inheritance IS a good choice</h3>
+<ul>
+<li>The "is-a" relationship is <b>true and stable</b> in the domain, and substitution works.</li>
+<li>The parent class was <b>designed for extension</b>: it documents which methods may be overridden and what they must do (for example, an abstract class you wrote yourself in the same package).</li>
+<li>You want to fix the <b>order of steps</b> and let subclasses fill in one step: the <b>Template Method</b> pattern.</li>
+</ul>
+<pre><code>// Template Method: the parent owns the algorithm, children fill one step.
+public abstract class ScheduledJob {
+    private final Clock clock;
+    protected ScheduledJob(Clock clock) { this.clock = clock; }
+
+    // final: subclasses cannot change the overall flow (timing, logging, error policy)
+    public final void run() {
+        Instant start = clock.instant();
+        try {
+            doRun();
+        } catch (RuntimeException e) {
+            log.error("job {} failed", name(), e);
+        } finally {
+            log.info("job {} took {} ms", name(), Duration.between(start, clock.instant()).toMillis());
+        }
+    }
+
+    protected abstract void doRun();   // the one step children must provide
+    protected abstract String name();
+}
+
+final class EndOfDayReportJob extends ScheduledJob {
+    EndOfDayReportJob(Clock clock) { super(clock); }
+    @Override protected void doRun() { /* build the report */ }
+    @Override protected String name() { return "eod-report"; }
+}</code></pre>
+<p>Even here, ask: could this be composition instead? (E.g. a <code>JobRunner</code> that takes a <code>Runnable</code>.) Often yes, and that is usually simpler. Template Method is fine when the shared flow is substantial and stable.</p>
+
+<h3>3.4 How to use inheritance safely (checklist)</h3>
+<ul>
+<li>Make classes <code>final</code> by default. Remove <code>final</code> only when you deliberately design for extension.</li>
+<li>Prefer <b>abstract classes or interfaces</b> as parents; avoid extending concrete classes you didn't design (especially library classes).</li>
+<li>Always use <code>@Override</code>. The compiler then catches typos in method names.</li>
+<li><b>Never call an overridable method from a constructor.</b> The child's override runs before the child's fields are initialised.</li>
+<li>Keep the hierarchy <b>shallow</b> (one level is usually enough).</li>
+<li>Use <code>protected</code> sparingly: it's part of your public contract towards subclasses.</li>
+<li>Don't strengthen preconditions or weaken guarantees in an override (that breaks LSP).</li>
+</ul>
+
+<h3>3.5 Inheritance in our project: good and bad</h3>
+<table>
+<tr><th>Idea</th><th>Verdict</th><th>Why</th></tr>
+<tr><td><code>class PaperBroker extends UpstoxBroker</code></td><td>❌</td><td>A paper broker is not "a kind of Upstox broker". Both are kinds of <code>OrderGateway</code> → an interface, two implementations.</td></tr>
+<tr><td><code>class LongPosition extends Position</code>, <code>ShortPosition extends Position</code></td><td>⚠️ probably not</td><td>A signed quantity (+ long, − short) often keeps one simple class. Decide when we add shorts.</td></tr>
+<tr><td><code>sealed interface EngineEvent permits TickEvent, TimerEvent, FillEvent…</code></td><td>✅</td><td>A closed set of event kinds; the compiler checks we handle each one. See section 5.</td></tr>
+<tr><td><code>abstract class ScheduledJob</code> with a final <code>run()</code></td><td>✅ okay</td><td>Template Method with a stable shared flow.</td></tr>
+<tr><td><code>class OrbRvolStrategy extends AbstractStrategy</code> "in case we add more strategies"</td><td>❌ for now</td><td>Speculative. Start with an interface <code>Strategy</code>; extract a shared base only when two real strategies share real code.</td></tr>
+</table>
+
+<h2 id="composition">4. Interfaces and composition</h2>
+<p>An <b>interface</b> says <i>what</i> something can do, not <i>how</i>. Code that depends on the interface doesn't care which implementation it gets. That gives us:</p>
+<ul>
+<li><b>Swappable parts</b>: <code>MarketDataSource</code> → <code>UpstoxFeedAdapter</code> live, <code>ReplaySource</code> in tests.</li>
+<li><b>Easy testing</b>: give the strategy a <code>FixedClock</code> instead of the real clock.</li>
+<li><b>Decorators</b>: add behaviour by wrapping, not by subclassing.</li>
+</ul>
+<pre><code>public interface OrderGateway {
+    void submit(OrderRequest request);
+}
+
+// Decorator: adds logging to ANY gateway, without inheritance.
+public final class LoggingOrderGateway implements OrderGateway {
+    private final OrderGateway inner;
+    public LoggingOrderGateway(OrderGateway inner) { this.inner = inner; }
+
+    @Override public void submit(OrderRequest request) {
+        log.info("submit {}", request);
+        inner.submit(request);
+    }
+}
+
+OrderGateway gw = new LoggingOrderGateway(new PaperBroker(...));</code></pre>
+<div class="box warn"><span class="label">Don't over-do interfaces either</span><p>An interface for every class is noise. Create one when there is a <b>real reason</b>: an external system (broker, DB, clock, file system), or two implementations that exist or are clearly coming. <code>BarBuilder</code> probably doesn't need an interface; <code>MarketDataSource</code> does.</p></div>
+
+<h2 id="sealed">5. Sealed types, records and pattern matching</h2>
+<p>Modern Java (17+, we use 25) gives us a safer kind of inheritance for <b>data with a fixed set of variants</b>:</p>
+<pre><code>public sealed interface EngineEvent permits TickReceived, TimerFired, FillReceived {}
+
+public record TickReceived(Tick tick) implements EngineEvent {}
+public record TimerFired(TimerKind kind, Instant at) implements EngineEvent {}
+public record FillReceived(Fill fill) implements EngineEvent {}
+
+void handle(EngineEvent event) {
+    switch (event) {                         // the compiler knows all 3 cases
+        case TickReceived t -&gt; onTick(t.tick());
+        case TimerFired f   -&gt; onTimer(f.kind(), f.at());
+        case FillReceived f -&gt; onFill(f.fill());
+        // no "default": if we add a 4th event type, this switch stops compiling
+        //  → we can't forget to handle it
+    }
+}</code></pre>
+<p><b>Records</b> are immutable data carriers: constructor, accessors, <code>equals</code>, <code>hashCode</code> and <code>toString</code> come for free. Validate in the compact constructor:</p>
+<pre><code>public record Bar(Symbol symbol, LocalTime minute, long open, long high, long low, long close, long volume) {
+    public Bar {
+        if (high &lt; low) throw new IllegalArgumentException("high &lt; low: " + this);
+    }
+}</code></pre>
+
+<h2 id="enums">6. Enums with behaviour</h2>
+<p>An enum can carry rules, not just names. Perfect for state machines:</p>
+<pre><code>public enum Light {
+    RED, GREEN, YELLOW;
+
+    public boolean canMoveTo(Light next) {
+        return switch (this) {
+            case RED    -&gt; next == GREEN;
+            case GREEN  -&gt; next == YELLOW;
+            case YELLOW -&gt; next == RED;
+        };
+    }
+}</code></pre>
+<p>You will write the same idea for <code>OrderState</code> in Stage 1 (with more states and the "unknown outcome" case).</p>
+
+<h2 id="immutability">7. Immutability</h2>
+<ul>
+<li>Immutable objects can't be changed after creation → safe to share between threads, safe as map keys, easy to reason about.</li>
+<li>Default: <code>final</code> fields, records for data, <code>List.copyOf(...)</code> when storing a list you received.</li>
+<li>Mutable state is allowed, but <b>owned</b>: one object, one thread (the engine). See <a href="architecture.html#threads">Architecture</a>.</li>
+</ul>
+
+<h2 id="money">8. Money and numbers</h2>
+<pre><code>System.out.println(0.1 + 0.2);   // 0.30000000000000004</code></pre>
+<p><code>double</code> cannot represent most decimal fractions exactly. Tiny errors add up across thousands of trades and make P&amp;L disagree with the broker. Options:</p>
+<table>
+<tr><th>Option</th><th>Good</th><th>Bad</th></tr>
+<tr><td><code>long</code> in paise (₹1 = 100)</td><td>Exact, fast, no allocation</td><td>Must remember the unit; overflow is possible but not at our sizes</td></tr>
+<tr><td><code>BigDecimal</code></td><td>Exact decimals, explicit rounding</td><td>Slower, verbose, easy to misuse (<code>equals</code> compares scale, <code>new BigDecimal(0.1)</code> is wrong)</td></tr>
+<tr><td><code>double</code></td><td>Simple</td><td>Not exact → <b>not for money</b> (fine for ratios like RVOL)</td></tr>
+</table>
+<p>Recommended (decision <span class="qid">S1-Q04</span>): prices and cash as <code>long</code> paise wrapped in small types; charge percentages calculated with <code>BigDecimal</code> and one documented <code>RoundingMode</code>, then converted back to paise.</p>
+
+<h2 id="time">9. Time</h2>
+<ul>
+<li>Use <code>java.time</code> only. <code>Instant</code> = a point on the global timeline; <code>LocalTime</code>/<code>LocalDate</code> = wall-clock in a zone; the zone is <code>ZoneId.of("Asia/Kolkata")</code>.</li>
+<li>Never call <code>Instant.now()</code> in business code. Inject a <code>java.time.Clock</code>. Tests use <code>Clock.fixed(...)</code>; replay uses a clock driven by tick times.</li>
+<li>Store timestamps as <code>Instant</code> (UTC) in the DB; convert to IST only for display and session rules.</li>
+</ul>
+
+<h2 id="errors">10. Errors, exceptions and null</h2>
+<ul>
+<li><b>Validate at the edges</b> (config loading, broker messages, HTTP input). Inside the core, trust your own types.</li>
+<li><b>Fail fast</b> on programming errors and broken invariants: throw <code>IllegalStateException</code>/<code>IllegalArgumentException</code> with a message that includes the bad values.</li>
+<li><b>Expected outcomes are not exceptions.</b> A risk rejection is normal business; return a result type (<code>sealed interface RiskDecision permits Approved, Rejected</code>) instead of throwing.</li>
+<li>Never swallow: <code>catch (Exception e) {}</code> is forbidden. Either handle it meaningfully, or log with context and rethrow.</li>
+<li>Avoid <code>null</code> in APIs. Return <code>Optional</code> for "may be absent" from methods; don't use <code>Optional</code> as a field or parameter.</li>
+</ul>
+
+<h2 id="di">11. Dependencies: pass them in</h2>
+<p>Every class receives what it needs through its <b>constructor</b>. No <code>new UpstoxClient()</code> hidden inside the strategy, no static singletons. The <code>app</code> package creates and connects everything. This is "dependency injection" without a framework, and it's what makes testing easy.</p>
+<pre><code>// app/Main.java (sketch)
+Clock clock = Clock.system(ZoneId.of("Asia/Kolkata"));
+CostModel costs = new CostModel(config.costs());
+PaperBroker broker = new PaperBroker(clock, costs, config.fills());
+...
+Engine engine = new Engine(queue, barBuilder, strategy, riskGate, oms, portfolio, store);</code></pre>
+
+<h2 id="testing">12. Testing</h2>
+<ul>
+<li>Test <b>behaviour</b>, not private details. "Given these ticks, this bar comes out", not "method X was called twice".</li>
+<li>Structure each test: <b>Arrange</b> (setup), <b>Act</b> (one action), <b>Assert</b> (check). Name tests as sentences: <code>duplicateTickDoesNotChangeVolume()</code>.</li>
+<li>Derive tests from <b>invariants</b> ("cash + position value − costs is consistent") and from <b>failures</b> ("what if the fill arrives twice?").</li>
+<li>Prefer simple <b>fakes</b> (a small in-memory implementation of an interface) over mocking libraries.</li>
+<li>Use parameterised tests for tables of cases (e.g. cost model examples).</li>
+<li>A test that never failed has not proved anything: break the code once on purpose and watch the test fail.</li>
+</ul>
+
+<h2 id="comments">13. Comments and logging</h2>
+<ul>
+<li>Comments explain <b>why</b>, invariants, trade-offs and surprises. Not what each line does.</li>
+<li>Public interfaces get a short Javadoc: what it promises, what it never does, threading rules.</li>
+<li>Logs: one line per meaningful event, with key fields (<code>symbol=RELIANCE orderId=… state=FILLED</code>). Don't log every tick at INFO; 50 stocks × many ticks/sec will flood the disk.</li>
+</ul>
+
+<h2 id="solid">14. SOLID in one table</h2>
+<table>
+<tr><th>Principle</th><th>Plain meaning</th><th>In our project</th></tr>
+<tr><td>Single responsibility</td><td>One reason to change</td><td>CostModel changes when charges change, nothing else</td></tr>
+<tr><td>Open/closed</td><td>Add behaviour without editing stable code</td><td>New data source = new adapter class</td></tr>
+<tr><td>Liskov substitution</td><td>Subtypes keep the parent's promises</td><td>Any <code>OrderGateway</code> must behave per its contract</td></tr>
+<tr><td>Interface segregation</td><td>Small, focused interfaces</td><td>Strategy doesn't see order submission methods</td></tr>
+<tr><td>Dependency inversion</td><td>Core depends on abstractions; details depend on core</td><td><code>strategy</code> never imports <code>upstox</code></td></tr>
+</table>
+
+<h2 id="review">15. Review checklist (use before every PR)</h2>
+<ol>
+<li>Is it correct for the normal case and for duplicates, missing data, restarts?</li>
+<li>Does every class have one clear job and protect its invariants?</li>
+<li>Any inheritance? Is "is-a" really true? Would composition be simpler?</li>
+<li>Any <code>double</code> for money, any <code>now()</code> in business code, any hard-coded time?</li>
+<li>Does the core import a broker, DB or HTTP class? (It shouldn't.)</li>
+<li>Do tests describe behaviour and fail when the behaviour breaks?</li>
+<li>Would a reader understand the <i>why</i> in 6 months?</li>
+</ol>
+
+<div class="box question"><span class="label">Questions and exercises</span>
+<p><span class="qid">CP-Q01</span> In your own words: what is the difference between "is-a" and "has-a"? Give one example of each from our project.</p>
+<p><span class="qid">CP-Q02</span> Exercise (20 min): type the <code>CountingSet extends HashSet</code> example into a scratch file, run it, and confirm it prints 6. Then rewrite it with composition and confirm it prints 3. Paste the output.</p>
+<p><span class="qid">CP-Q03</span> Why is calling an overridable method from a constructor dangerous? Write a 10-line example that shows the problem (hint: a child field that is still <code>null</code>).</p>
+<p><span class="qid">CP-Q04</span> We have <code>PaperBroker</code> now and a <code>UpstoxOrderGateway</code> later. Would you use an interface or an abstract class for them? Defend your choice.</p>
+<p><span class="qid">CP-Q05</span> Predict the output of <code>new BigDecimal("1.0").equals(new BigDecimal("1.00"))</code> and of <code>compareTo</code> for the same pair. Then run it.</p>
+</div>
+
+<h3>Read next</h3>
+<ul>
+<li>Joshua Bloch, <i>Effective Java</i> (3rd ed.): Item 17 (minimise mutability), Item 18 (favour composition over inheritance), Item 19 (design for inheritance or prohibit it), Item 64 (refer to objects by their interfaces).</li>
+<li>Oracle Java docs: <a href="https://docs.oracle.com/en/java/javase/21/language/sealed-classes-and-interfaces.html">Sealed classes</a> and <a href="https://docs.oracle.com/en/java/javase/21/language/records.html">Records</a>.</li>
+</ul>
+<footer>Last updated: 9 Dec 2026.</footer>
+</main>
+</div>
+</body>
+</html>

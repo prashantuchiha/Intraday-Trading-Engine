@@ -1,0 +1,184 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Architecture — Intraday Trading Engine</title>
+<link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+<div class="layout">
+<nav class="side">
+<a class="brand" href="index.html">Intraday Trading Engine</a>
+<div class="group">Start</div><ul>
+<li><a href="index.html">Home</a></li>
+<li><a href="how-we-work.html">How we work</a></li>
+</ul>
+<div class="group">Foundations</div><ul>
+<li><a href="market-basics.html">Market basics</a></li>
+<li><a href="architecture.html" class="active">Architecture</a></li>
+<li><a href="coding-practices.html">Coding practices</a></li>
+</ul>
+<div class="group">Stages</div><ul>
+<li><a href="stage-1-paper-trader.html">Stage 1 — Paper Trader</a></li>
+<li><a href="stage-2-event-log.html">Stage 2 — Event Log</a></li>
+</ul>
+<div class="group">Learning</div><ul>
+<li><a href="side-quests.html">Side quests</a></li>
+<li><a href="glossary.html">Glossary</a></li>
+<li><a href="resources.html">Resources</a></li>
+</ul>
+<div class="group">Your answers</div><ul>
+<li><a href="../answers/README.md">answers/ folder</a></li>
+</ul>
+</nav>
+<main>
+<h1>Architecture (high level)</h1>
+<p class="lead">The whole system on one page: the parts, how data flows between them, which thread owns which state, and what can go wrong. This is a <b>proposal</b>. Challenge it in the questions at the end before we treat it as agreed.</p>
+
+<div class="toc"><ol>
+<li><a href="#principles">Design principles</a></li>
+<li><a href="#flow">Data flow for one tick</a></li>
+<li><a href="#components">Components and responsibilities</a></li>
+<li><a href="#threads">Threads and state ownership</a></li>
+<li><a href="#packages">Package layout and dependency direction</a></li>
+<li><a href="#failures">Failure modes</a></li>
+<li><a href="#notyet">What we are deliberately NOT doing</a></li>
+</ol></div>
+
+<h2 id="principles">1. Design principles</h2>
+<ol>
+<li><b>One process, clear modules.</b> A "modular monolith": one JAR, one JVM, separated into packages with strict rules about who may call whom. Extra services only when a measured need appears.</li>
+<li><b>Our own domain language.</b> Strategy, risk and portfolio code use <i>our</i> types (<code>Tick</code>, <code>Bar</code>, <code>Order</code>…), never Upstox SDK classes. Broker details live only inside an <b>adapter</b>. Swapping Upstox for Zerodha should mostly touch the adapter.</li>
+<li><b>Single writer.</b> All trading state (orders, positions, cash) is changed by <b>one engine thread</b>. Other threads send it messages. This removes most locking bugs. (Idea from the LMAX architecture.)</li>
+<li><b>Time is an input.</b> Code asks a <code>Clock</code> for the time; it never calls <code>LocalDateTime.now()</code> directly. Then tests and replays can control time.</li>
+<li><b>Config, not constants.</b> Session times, thresholds, cost rates, symbol list: all in validated config.</li>
+<li><b>Correctness before speed.</b> 50 stocks is a small load. We measure before optimising.</li>
+<li><b>Record everything needed to explain a decision.</b> Inputs, config version, outputs.</li>
+</ol>
+
+<h2 id="flow">2. Data flow for one tick</h2>
+<pre class="diagram">  Upstox WebSocket                                Replay file (tests / dev)
+        │                                                   │
+        ▼                                                   ▼
+ ┌──────────────────┐   implements MarketDataSource   ┌──────────────────┐
+ │ UpstoxFeedAdapter│◄───────── same interface ───────►│ ReplaySource     │
+ └────────┬─────────┘                                  └────────┬─────────┘
+          │ Tick (our type)                                     │
+          ▼                                                     ▼
+ ══════════════ bounded queue (feed thread → engine thread) ══════════════
+          │
+          ▼   ENGINE THREAD (single writer)
+ ┌──────────────┐  Bar   ┌──────────────┐ Signal ┌─────────┐ OrderRequest ┌──────────┐
+ │ BarBuilder   │──────►│ Strategy     │──────►│ RiskGate │─────────────►│ OMS      │
+ │ (per symbol) │       │ ORB + RVOL   │       │ (checks) │              │ (order   │
+ └──────────────┘       └──────────────┘       └─────────┘              │  states) │
+                                                                         └────┬─────┘
+                                                        submit / fills        │
+                                                                         ┌────▼──────┐
+                                                                         │ Paper     │
+                                                                         │ Broker    │ fill model + CostModel
+                                                                         └────┬──────┘
+                                                                              │ Fill
+                                                                         ┌────▼──────┐
+                                                                         │ Portfolio │ positions, cash, P&amp;L
+                                                                         └────┬──────┘
+                                                                              │
+                     every state change ─────────────────────────────► ┌────▼──────┐
+                                                                         │ Store     │ DB / event log
+                                                                         └───────────┘
+ HTTP thread ── reads an immutable snapshot published by the engine ──► /status /positions /pnl</pre>
+
+<h2 id="components">3. Components and responsibilities</h2>
+<table>
+<tr><th>Component</th><th>Responsibility (one sentence)</th><th>Input → Output</th></tr>
+<tr><td>MarketDataSource</td><td>Deliver ticks in <i>our</i> format, from the broker or from a file.</td><td>broker messages → <code>Tick</code></td></tr>
+<tr><td>FeedHealth</td><td>Know whether data is fresh; block new entries when it is stale.</td><td>tick times, clock → <code>FeedStatus</code></td></tr>
+<tr><td>BarBuilder</td><td>Turn ticks into 1-minute bars per symbol, handling duplicates and late ticks.</td><td><code>Tick</code> → <code>Bar</code></td></tr>
+<tr><td>VolumeProfile</td><td>Hold the historical average cumulative volume per minute of day, per symbol.</td><td>historical candles → lookup table</td></tr>
+<tr><td>Strategy</td><td>Decide <i>whether</i> to enter or exit. Pure logic, no I/O.</td><td><code>Bar</code>, state → <code>Signal</code></td></tr>
+<tr><td>RiskGate</td><td>Decide <i>whether a signal is allowed</i> and how big: capital, max positions, cut-off time, kill switch, stale feed.</td><td><code>Signal</code> → <code>OrderRequest</code> or rejection</td></tr>
+<tr><td>OMS</td><td>Own every order's lifecycle via a state machine; give each order a client ID before sending.</td><td><code>OrderRequest</code>, updates → order states</td></tr>
+<tr><td>PaperBroker</td><td>Pretend to be the exchange: decide fill price (with slippage) and timing.</td><td>order → <code>Fill</code></td></tr>
+<tr><td>CostModel</td><td>Calculate all charges for a fill, exactly.</td><td><code>Fill</code> → <code>Charges</code></td></tr>
+<tr><td>Portfolio</td><td>Track positions, reserved and free cash, realised and unrealised P&amp;L.</td><td><code>Fill</code>, prices → positions</td></tr>
+<tr><td>Store</td><td>Persist orders, fills, positions, config and events; load them at startup.</td><td>state changes ↔ DB</td></tr>
+<tr><td>Recovery</td><td>At startup, rebuild state from the store and decide what to do with open positions.</td><td>store → engine state</td></tr>
+<tr><td>Control / HTTP</td><td>Show status read-only; offer the entry-disable switch.</td><td>snapshot → JSON</td></tr>
+<tr><td>App (wiring)</td><td>Read config, create all objects, connect them, start threads, shut down cleanly.</td><td>—</td></tr>
+</table>
+
+<h2 id="threads">4. Threads and state ownership</h2>
+<table>
+<tr><th>Thread</th><th>Does</th><th>Owns (only it may change)</th><th>Must never</th></tr>
+<tr><td>Feed thread (from WebSocket library)</td><td>Decode messages, convert to <code>Tick</code>, put into queue</td><td>Connection state</td><td>Touch orders/positions; block for long</td></tr>
+<tr><td>Engine thread (ours, one)</td><td>Take events from queue, run bar → strategy → risk → OMS → paper broker → portfolio → store</td><td><b>All trading state</b></td><td>Wait on the network</td></tr>
+<tr><td>Timer (scheduled)</td><td>Put time events in the queue: "opening range closed", "entry cut-off", "exit time", "feed stale check"</td><td>Nothing</td><td>Change state directly</td></tr>
+<tr><td>HTTP thread(s)</td><td>Serve read-only JSON</td><td>Nothing</td><td>Read mutable engine objects</td></tr>
+</table>
+<p>How does the HTTP thread see state safely? After each event the engine builds a small <b>immutable snapshot</b> and stores it in a <code>volatile</code> field (or <code>AtomicReference</code>). Readers just read the latest snapshot. Readers never block the engine, and the engine never waits for readers.</p>
+<div class="box tip"><span class="label">Hinglish mein</span><p>Socho engine ek hi cashier hai jo saare paise sambhalta hai. Baaki log (feed, timer) usko parchi (message) dete hain, khud galle mein haath nahi daalte. Display board (HTTP) sirf cashier ki likhi hui latest photo dekhta hai. Isliye locks ki zarurat bahut kam padti hai.</p></div>
+<p><b>What if the queue fills up?</b> If the engine is slower than the feed, the queue grows. A bounded queue forces us to choose a policy: block the feed thread (bad, the library may disconnect us), drop the oldest tick, or <b>conflate</b> (keep only the latest tick per symbol). We will measure queue depth and decide in Stage 1 (question <span class="qid">S1-Q24</span>).</p>
+
+<h2 id="packages">5. Package layout and dependency direction</h2>
+<pre><code>engine/src/main/java/&lt;base&gt;/
+├── domain/       Symbol, Tick, Bar, Side, Order, OrderState, Fill, Position, Money... (no dependencies)
+├── time/         Clock, TradingCalendar, SessionTimes
+├── config/       typed config records + loader/validator
+├── marketdata/   MarketDataSource (interface), BarBuilder, FeedHealth, VolumeProfile
+│   └── upstox/   UpstoxFeedAdapter (the ONLY place that imports the Upstox SDK)
+├── strategy/     Strategy (interface), OrbRvolStrategy, OpeningRange
+├── risk/         RiskGate, RiskLimits
+├── oms/          OrderManager, order state machine
+├── execution/    OrderGateway (interface), PaperBroker, FillModel, CostModel
+├── portfolio/    Portfolio, PnL
+├── store/        Repository interfaces + JDBC implementation
+├── control/      StatusServer (HTTP), KillSwitch
+└── app/          Main, wiring, Engine loop</code></pre>
+<p><b>Rule:</b> arrows point inward. <code>domain</code> depends on nothing. <code>strategy</code> may use <code>domain</code> but never <code>upstox</code>, <code>store</code> or <code>control</code>. Only <code>app</code> knows about everything (it wires things). If you find yourself importing a "higher" package from a "lower" one, stop and ask why.</p>
+<pre class="diagram">   app ──► control, store, execution, oms, risk, strategy, marketdata, config, time
+   marketdata/upstox ──► marketdata ──► domain, time
+   strategy ──► domain, time, config
+   risk / oms / execution / portfolio ──► domain, time, config
+   domain ──► (nothing)</pre>
+
+<h2 id="failures">6. Failure modes (and the Stage 1 answer)</h2>
+<table>
+<tr><th>What fails</th><th>Danger</th><th>Planned behaviour</th></tr>
+<tr><td>Feed disconnects</td><td>Decisions on old prices</td><td>Mark feed stale → block new entries; keep managing exits on last known data or time; reconnect with exponential backoff</td></tr>
+<tr><td>No ticks for one symbol</td><td>Stuck position</td><td>Per-symbol freshness check; time-based exit still applies</td></tr>
+<tr><td>Process crashes / VM restarts</td><td>Lost or duplicated positions</td><td>All state persisted on change; at startup rebuild from store; resume or close open positions by rule</td></tr>
+<tr><td>Order submit times out (live later; simulated now)</td><td>Double order if we blindly retry</td><td>Order state <code>UNKNOWN</code>; reconcile by client order ID before any retry</td></tr>
+<tr><td>Two signals compete for the same cash</td><td>Spending money twice</td><td>RiskGate reserves cash when an order is created; releases on reject/cancel</td></tr>
+<tr><td>Token expired (daily)</td><td>No data at open</td><td>Startup check; clear log message; runbook step</td></tr>
+<tr><td>Disk full / DB error</td><td>State not saved</td><td>Fail fast: stop new entries, alert in logs, do not continue silently</td></tr>
+<tr><td>Bad config</td><td>Wrong trades</td><td>Validate at startup; refuse to start with a clear message</td></tr>
+</table>
+
+<h2 id="notyet">7. What we are deliberately NOT doing (yet)</h2>
+<ul>
+<li>No Spring, Kafka, Docker requirement, microservices, Kubernetes or UI in Stage 1.</li>
+<li>No ML or LLM in the decision path in Stage 1.</li>
+<li>No short selling in Stage 1 (but types allow it).</li>
+<li>No real orders.</li>
+</ul>
+<p>Each of these may come later, <b>only</b> with an ADR that names the measured need.</p>
+
+<div class="box question"><span class="label">Questions</span>
+<p><span class="qid">AR-Q01</span> Do you accept the "single engine thread owns all trading state" rule? Name one advantage and one disadvantage in our situation.</p>
+<p><span class="qid">AR-Q02</span> Why should the Strategy not call the database or the broker directly? Give a concrete test that becomes easy because of this.</p>
+<p><span class="qid">AR-Q03</span> The HTTP thread wants to show positions. Why is it dangerous for it to read the engine's <code>HashMap</code> of positions directly? What could go wrong?</p>
+<p><span class="qid">AR-Q04</span> Which component would you change, and which would stay untouched, if we switched from Upstox to Zerodha?</p>
+<p><span class="qid">AR-Q05</span> Is there anything in this architecture you disagree with or don't understand? (Write "nothing" only if you truly mean it.)</p>
+</div>
+
+<h3>Read next</h3>
+<ul>
+<li>Martin Fowler, "The LMAX Architecture": <a href="https://martinfowler.com/articles/lmax.html">martinfowler.com/articles/lmax.html</a>. Focus on the "business logic processor" and how they recover from crashes. (45 min)</li>
+<li>Alistair Cockburn's "Hexagonal architecture" (ports and adapters). Search for the original article; read the first half. (20 min)</li>
+</ul>
+<footer>Last updated: 9 Dec 2026. Status: proposal, not yet agreed.</footer>
+</main>
+</div>
+</body>
+</html>

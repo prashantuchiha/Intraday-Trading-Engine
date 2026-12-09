@@ -1,0 +1,126 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Intraday Trading Engine — Learning Guide</title>
+<link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+<div class="layout">
+<nav class="side">
+<a class="brand" href="index.html">Intraday Trading Engine</a>
+<div class="group">Start</div><ul>
+<li><a href="index.html" class="active">Home</a></li>
+<li><a href="how-we-work.html">How we work</a></li>
+</ul>
+<div class="group">Foundations</div><ul>
+<li><a href="market-basics.html">Market basics</a></li>
+<li><a href="architecture.html">Architecture</a></li>
+<li><a href="coding-practices.html">Coding practices</a></li>
+</ul>
+<div class="group">Stages</div><ul>
+<li><a href="stage-1-paper-trader.html">Stage 1 — Paper Trader</a></li>
+<li><a href="stage-2-event-log.html">Stage 2 — Event Log</a></li>
+</ul>
+<div class="group">Learning</div><ul>
+<li><a href="side-quests.html">Side quests</a></li>
+<li><a href="glossary.html">Glossary</a></li>
+<li><a href="resources.html">Resources</a></li>
+</ul>
+<div class="group">Your answers</div><ul>
+<li><a href="../answers/README.md">answers/ folder</a></li>
+</ul>
+</nav>
+<main>
+<h1>Intraday Trading Engine — Learning Guide</h1>
+<p class="lead">This is the main page of our project guide. Open it in any browser; every other page is linked from here and from the menu on the left. Nothing needs internet except the external resource links.</p>
+
+<div class="box tip">
+<span class="label">What this guide is</span>
+<p>A <b>starting point</b>, not a frozen specification. It explains what we are building in the first two stages, why, and in what order. It moves from <b>high level</b> (goals, requirements, architecture) down to <b>low level</b> (classes, contracts, tests). It asks you questions along the way. These pages <b>will change</b> as we write code and learn. That is normal and expected.</p>
+</div>
+
+<h2>1. Why we are building this</h2>
+<p>The main goal is <b>learning</b>: becoming a developer who can start a project from a blank repository, make design decisions, defend them, and fix them when they turn out wrong. The trading system is the <i>vehicle</i>. It is a good vehicle because it forces us to deal with real engineering problems:</p>
+<ul>
+<li><b>Data that keeps arriving</b> (a live price feed) → concurrency, queues, backpressure.</li>
+<li><b>Money that must be exactly right</b> → number representation, rounding, testing.</li>
+<li><b>Things that fail</b> (network drops, process crashes, unknown order outcomes) → state machines, persistence, recovery, idempotency.</li>
+<li><b>Results that must be reproducible</b> → event logs, deterministic replay, honest evaluation.</li>
+<li><b>Later: data and models</b> → research pipelines, ML validation, LLM extraction.</li>
+</ul>
+<p>Profit is <b>not</b> the goal. If the strategy loses money in paper trading but the engine is correct and we can explain why it lost, the project has succeeded.</p>
+
+<h2>2. The two stages in this guide</h2>
+<div class="grid">
+<div class="card">
+<h3><a href="stage-1-paper-trader.html">Stage 1 — Paper Trader</a></h3>
+<p><span class="pill">Milestone 1</span><span class="pill">target 30 Dec 2026</span></p>
+<p>One Java process that watches 50+ NSE stocks, runs the Opening Range Breakout + Relative Volume strategy, "fills" orders in simulation with realistic Indian costs, saves everything, survives restarts and feed drops, and shows status over HTTP. Deployed on one small VM.</p>
+</div>
+<div class="card">
+<h3><a href="stage-2-event-log.html">Stage 2 — Event Log &amp; Replay</a></h3>
+<p><span class="pill">Jan – Feb 2027</span></p>
+<p>Every change in the system becomes an <i>event</i> written to an append-only log. From that log we can rebuild state after a crash and <b>replay any trading day</b> to get exactly the same decisions and P&amp;L. This is the foundation for debugging, research and ML later.</p>
+</div>
+</div>
+<p>Later stages (research backtester, ML filter, LLM features, live trading, website/app) are listed in the <a href="#roadmap">roadmap</a> below but not detailed yet. We will write their pages when we reach them.</p>
+
+<h2>3. How to read this guide</h2>
+<table>
+<tr><th>If you want to…</th><th>Read</th></tr>
+<tr><td>Understand how we work together (hints, reviews, answers)</td><td><a href="how-we-work.html">How we work</a></td></tr>
+<tr><td>Learn just enough about the stock market</td><td><a href="market-basics.html">Market basics</a></td></tr>
+<tr><td>See the whole system on one page</td><td><a href="architecture.html">Architecture</a></td></tr>
+<tr><td>Learn how to write good Java code (inheritance, interfaces, immutability…)</td><td><a href="coding-practices.html">Coding practices</a></td></tr>
+<tr><td>Start building</td><td><a href="stage-1-paper-trader.html">Stage 1</a>, step by step</td></tr>
+<tr><td>Build things from scratch to understand them (thread pool, async, queues…)</td><td><a href="side-quests.html">Side quests</a></td></tr>
+<tr><td>Look up a word</td><td><a href="glossary.html">Glossary</a></td></tr>
+<tr><td>Find books, docs and videos</td><td><a href="resources.html">Resources</a></td></tr>
+</table>
+
+<h2>4. Questions and your answers</h2>
+<p>Each page has yellow <b>question boxes</b> with an ID like <span class="qid">S1-Q03</span>. Write your answers in the matching Markdown file inside the <code>answers/</code> folder at the root of the repository (for example <code>answers/stage-1.md</code>). Each question already has a heading there, so you only write below it. Commit and push; I will read them in our next session and reply with feedback.</p>
+<div class="box question">
+<span class="label">Example</span>
+<p><span class="qid">IDX-Q01</span> In your own words (3–5 sentences), what will the system do on a normal trading day from 09:00 to 15:45? Don't use the words "ML" or "AI".</p>
+</div>
+<p>Answering honestly ("I don't know yet") is better than copying a definition. Wrong answers are useful: they show us exactly what to learn next.</p>
+
+<h2 id="roadmap">5. Roadmap (high level)</h2>
+<table>
+<tr><th>Stage</th><th>Approx. dates</th><th>Observable result</th><th>What it teaches</th></tr>
+<tr><td><b>1. Paper trader</b></td><td>now → 30 Dec 2026</td><td>Deployed paper trading, 50+ stocks, one strategy, costs, recovery, status page</td><td>Domain modelling, state machines, queues &amp; threads, persistence, deployment</td></tr>
+<tr><td><b>2. Event log + replay</b></td><td>Jan → mid-Feb 2027</td><td><code>replay --date</code> reproduces a day exactly</td><td>Event sourcing, WAL, serialization, determinism, snapshots</td></tr>
+<tr><td>3. Research baseline</td><td>mid-Feb → Mar</td><td>Python backtester that matches Java results</td><td>pandas, numpy, look-ahead bias, contract testing</td></tr>
+<tr><td>4. Interpretable ML</td><td>Apr → May</td><td>Does an ML filter beat the rules-only baseline after costs?</td><td>Time-series validation, leakage, logistic regression, LightGBM, calibration</td></tr>
+<tr><td>5. LLM features</td><td>Jun → Jul</td><td>Structured extraction from announcements, measured with an eval set</td><td>Structured outputs, evals, cost/latency trade-offs</td></tr>
+<tr><td>6. Robustness + readiness review</td><td>Jul → Aug</td><td>Metrics, alerts, failure drills, go/no-go document</td><td>Observability, operations</td></tr>
+<tr><td>7. Controlled live</td><td>Sep → Oct</td><td>Small real orders (₹10,000 cap) only after explicit approval</td><td>Rate limits, regulation, reconciliation with a real broker</td></tr>
+<tr><td>8. Web, app, scaling experiments</td><td>Nov → Dec</td><td>Read-only website/app on a separate read API</td><td>CQRS, isolation, load testing</td></tr>
+</table>
+<div class="box warn">
+<span class="label">Honest timeline check (9 Dec 2026)</span>
+<p>The original plan expected Stage 1 work to start on 30 Nov. Today is 9 Dec and the repository has no code yet. That leaves about <b>3 weeks × 8–10 hours ≈ 25–30 hours</b> before 30 Dec, while the full Stage 1 scope was estimated at 40–45 hours. The Stage 1 page lists a <a href="stage-1-paper-trader.html#scope-cuts">cut order</a>. We should decide together (question <span class="qid">S1-Q01</span>) whether to trim scope or move the deadline into the first half of January. Correctness (costs, recovery, kill switch) is never cut.</p>
+</div>
+
+<h2>6. Repository map (planned)</h2>
+<pre><code>intraday-trading-engine/
+├── README.md              how to build and run
+├── CLAUDE.md              rules for how Claude works in this repo
+├── docs/                  this guide (HTML) + project brief + decisions
+│   ├── index.html         ← you are here
+│   ├── assets/style.css
+│   └── decisions/         ADRs: one Markdown file per important decision (template inside)
+├── answers/               YOUR answers to the questions in this guide
+├── engine/                Java trading engine (created in Stage 1, step 1)
+├── sidequests/            from-scratch learning implementations (never used by the engine)
+└── research/              Python research and ML (Stage 3+)</code></pre>
+<p>Folders appear only when we need them. We don't create empty layers in advance.</p>
+
+<footer>Last updated: 9 Dec 2026. Written as a starting point; expect changes as code teaches us things.</footer>
+</main>
+</div>
+</body>
+</html>
